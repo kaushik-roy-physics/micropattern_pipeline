@@ -1,7 +1,8 @@
 # Measurement model (design for analysis_pipeline_v2 3.0 / micropattern_pipeline 2.0)
 
-> **Status: design draft for review (2026-11-29). Nothing in this document is
-> implemented yet.** It fixes the definitions, the order of operations, the
+> **Status: design accepted (2026-11-29), not yet implemented.** The numeric
+> thresholds are accepted as written; the sparse / confluent cut-offs
+> (Section 5.2) are provisional until checked on real plates. It fixes the definitions, the order of operations, the
 > decision rules and the configuration before code is written. The survey that
 > motivates it is `KR/TODO_intensity_standardization_strategy.md`. This file is
 > shared verbatim by both pipelines (`tools/check_shared.sh`).
@@ -167,7 +168,7 @@ readout.
 | flooded MIP | nuclear signal / background < 1.05 (v2) | field flagged |
 | small bright spots | white top-hat (radius `spot_radius_um`), value > $k$ robust SD above the tissue median, volume ≤ `spot_max_um3` | **conditional removal**, Section 5.3 |
 | debris, fibers, bubbles | connected bright objects > `spot_max_um3`, crossing several territories or lying in cell-free area | masked; field dropped if > `debris_max_fraction` of tissue |
-| illumination | flat field (`flatfield: estimate` from all fields of a plate, or a path) | corrected before measurement; QC map always |
+| illumination | flat field, Section 5.4 | QC map always; correction only when Section 5.4 says so |
 | mitotic / apoptotic nuclei | DAPI per voxel > 3 robust SD above the field and volume < field median / 2 | excluded from the DAPI audit and from `dapi_cell`; flagged elsewhere |
 | truncated nuclei | mask touches the image border | excluded from per-cell readouts |
 
@@ -177,7 +178,7 @@ Per field, from the masks: the fraction of tissue-slab pixels farther than
 10 µm from any nucleus, the median nearest-neighbor spacing in nuclear
 diameters, and the stacked fraction (3-D). A field is **sparse** when the
 free fraction is ≥ 0.15, **confluent** when it is < 0.02, and **mixed** in
-between. With a colony mask (micropatterns), the outside is always *sparse* and
+between (provisional cut-offs, to be checked on real plates). With a colony mask (micropatterns), the outside is always *sparse* and
 the inside is classified like any field. The regime selects the background
 estimator (Section 4) and decides whether `ringbody` can differ from `ring`.
 
@@ -199,6 +200,64 @@ should not. The rule decides from the data:
    from every compartment of that channel. Otherwise they are kept, `spots per
    cell` becomes a readout of its own, and the spot-free value is reported as a
    sensitivity check.
+
+### 5.4 Flat field
+
+**Source images are never modified.** A correction, when applied, acts in
+memory on the values being measured; the estimated map $F$ is saved as its own
+file, and the legacy v2 columns always come from uncorrected images.
+
+**Why it rarely matters on a standard plate.** Every field carries the same
+illumination pattern. When cells are spread over the field independently of
+their signal, each field median is scaled by the same mean $F$, which cancels
+in every ratio, fold change, contrast and EC50. Per-cell spread grows only as
+$\sqrt{\mathrm{SD}_{	ext{bio}}^2 + \mathrm{CV}_F^2}$ (log units), and the
+negative-control gate broadens by the same amount. Example: SD 0.53 with
+CV$_F$ = 5 % gives 0.532.
+
+**Measured on this scope (E3 plate, 20x, 265 MIP fields, 2026-11-29;
+`KR/measurement_v3_checks/flatfield_e3/`).** The vignetting is strong and stable:
+smooth-fit corner / center 0.63 to 0.71 (CV 11 to 12 %), split-half r 0.87 to
+0.95 for the marker channels (DAPI map noisier, r 0.52, because nuclear texture
+survives the median; its smooth fit is still usable). The cancellation argument
+held for levels: field medians moved ≤ 2 % (0.986 to 1.022), log2 fold changes
+by ≤ 0.03, the PITX2 level EC50 from 0.1162 to 0.1160, and the mean $F$ at cell
+positions did not depend on condition for any marker (p 0.18 to 0.43). It did
+**not** hold for gates: correction narrows the negative population most
+(hPSC PITX2 ln SD 0.154 → 0.123), the P99 gate falls about 5 %, and the positive
+fraction of unsaturated conditions rises 2 to 6 pp (up to 7 pp for NKX2-5),
+nearly uniformly, so contrasts in pp change by ≤ 2 pp (PITX2 Act 0.1 − Act 0:
+22.2 → 20.6 pp). Conclusion: levels and contrasts do not need it; absolute
+positive fractions and gates are a few pp more accurate with it.
+
+**Scope-level map.** Because the pattern is a property of the optics, the
+preferred source is one smooth map per objective × channel, estimated once from
+a large standard plate (or a dye slide), fitted with a 4th-order 2-D polynomial,
+and reused by path (`flatfield: <path>`), rather than re-estimated from each
+plate's few fields.
+
+**When it does matter.** (i) Readouts that depend on position in the field:
+distance from a source, radial profiles, stitched tiles. (ii) Conditions that
+place their cells differently in the field (the mean $F$ at cell positions then
+differs by condition; the QC tests this). (iii) Strong vignetting (corner /
+center < `flatfield_vignetting_min`, 0.85).
+
+**The danger is an $F$ that has absorbed biology.** $F$ is estimated as the
+per-pixel median, over all fields, of each floor-subtracted field divided by
+its median, smoothed (σ 10 µm). That isolates the optics only when the biology
+sits at random positions from field to field. Micropattern colonies centered
+in every tile violate this: an $F$ estimated from them would absorb, and then
+erase, the radial pattern. micropattern_pipeline therefore estimates $F$ only
+from a uniform reference image (dye slide) or from the cell-free surface around
+colonies, never from colony pixels. Split-half maps (even vs odd fields) are
+always reported; a low split-half correlation means the map is noise.
+
+**Modes.** `flatfield: qc` (default) estimates and maps $F$, reports its range,
+CV, corner/center ratio, split-half agreement, the condition test (ii) and the
+predicted added spread, and applies nothing. `apply` corrects before measurement,
+$I \leftarrow o + (I - o)/F$; the audit *recommends* it, but never switches it
+on by itself, when a position-dependent readout is configured or (ii) or (iii)
+fails. `none` skips it. A path uses a supplied map.
 
 ## 6. Stain classes and readouts
 
@@ -344,7 +403,8 @@ or significance under a listed alternative is flagged in the summary.
 measurement:
   preset: v3                     # v3 | legacy_v2 (reproduces 2.0.1 / 1.0.1 exactly)
   projection: auto               # auto | slab_mean | mip   (2-D runs only)
-  flatfield: none                # none | estimate | <path to .tif per channel>
+  flatfield: qc                  # qc (estimate + report, apply nothing) | apply | none | <path to map per channel>
+  flatfield_vignetting_min: 0.85 # corner/center below this → audit recommends apply
   compartments:
     core_erosions_um: [0.65, 1.3, 2.0]
     ring_inner_um: 1.3
