@@ -7,6 +7,13 @@ Each entry says when a change alters numbers in existing results.
 
 ## [Unreleased]
 
+### Added
+- `docs/MEASUREMENT.md`: design draft of the measurement model for the next major
+  release (background terms and estimators, order of operations, compartments,
+  stain classes, the DAPI-correction audit rule, sampling-dependent capabilities,
+  2-D projections, artifact and spot rules, decision log, proposed configuration
+  and regression targets). Documentation only; no behavior changes.
+
 ## [1.0.1] - 2026-11-12
 
 ### Fixed

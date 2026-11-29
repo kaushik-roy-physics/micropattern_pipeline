@@ -12,6 +12,7 @@
 set -u
 
 SHARED_FILES="
+docs/MEASUREMENT.md
 src/pipeline_config.py
 src/provenance.py
 src/seg_status.py
