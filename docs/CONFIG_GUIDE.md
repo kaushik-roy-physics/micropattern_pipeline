@@ -286,6 +286,26 @@ estimable, and the power estimates stop being lower bounds. Markers with
 `scope: plate` still get one scale per plate, so plates are never forced onto
 one intensity scale.
 
+## 10b. Measurement v3: what gets measured per nucleus
+
+Since measurement v3 the `extract` step measures every nucleus in every
+compartment of every channel and records the background with the estimator that
+produced it ([MEASUREMENT.md](MEASUREMENT.md)). The defaults are meant to be left
+alone; the cases where you change something:
+
+| Situation | Setting |
+| --- | --- |
+| You have a dark image (shutter closed, same exposure) | `defaults.measurement.background.dark_frame: path/to/dark.tif` |
+| You want flat-field correction for radial profiles | `defaults.measurement.flatfield: apply` and `flatfield_map:` a scope-level map from a dye slide or the cell-free surface (never from colony images, which would absorb the radial pattern) |
+| Only one channel fills cell bodies (e.g. SMAD2) | `defaults.measurement.body_channels: [2]` (saves time; `auto` uses every marker channel) |
+| Large nuclei imaged at 40x+ | erosions and rings are in µm, nothing to change |
+| You only want the legacy medians | `defaults.measurement.enabled: false` |
+
+Outside a micropattern colony the passivated surface is cell-free, so the floor
+comes from cell-free pixels (`regime: sparse` or `mixed` in `measurement.json`);
+inside a confluent colony there are none, which is why the regime is decided per
+field rather than assumed.
+
 ## 11. Before you submit
 
 1. GUI step 4, **Run check** (or `python main.py check --config config.yaml`):

@@ -96,7 +96,7 @@ class ImageLoader:
         # Freshly written channels: masks and intensities made from the old ones
         # are stale. (Only reached when loading actually ran.)
         from .utils import invalidate
-        invalidate(out_dir, ".segmented", ".extracted")
+        invalidate(out_dir, ".segmented", ".extracted", ".measured")
         checkpoint.touch()
         return out_dir
 

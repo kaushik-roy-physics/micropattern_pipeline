@@ -7,6 +7,28 @@ Each entry says when a change alters numbers in existing results.
 
 ## [Unreleased]
 
+### Added
+- **Measurement v3, Phase 1** (`docs/MEASUREMENT.md`). The `extract` step now also
+  measures every nucleus in every compartment of every channel (whole, rim, eroded
+  cores, corezt, ring, territory, cell-body-restricted ring and territory, cap),
+  records per-nucleus geometry (volume, planes, stacked fraction, height,
+  neighbors, border), estimates the camera offset and the per-plane floor with the
+  estimator used (dark frame, empty planes, cell-free pixels), classifies the field
+  regime (sparse / mixed / confluent), and detects bright-spot candidates with
+  their contribution to every compartment so spot-free values can be computed for
+  any threshold. 2-D runs on z-stacks measure on the mean over the tissue slab.
+  Optional flat-field correction from a scope-level map (`flatfield: apply`).
+  New outputs per image: `measurement_cells.parquet`, `measurement_spots.parquet`,
+  `measurement_spot_contrib.parquet`, `measurement.json`; own checkpoint
+  (`.measured`) and settings hash. New config block `defaults.measurement`, shown
+  in the GUI (Analysis settings → Images & segmentation → measurement).
+  **No existing output changes**: `per_nuclei_intensities.joblib` is identical.
+- `docs/MEASUREMENT.md`: design draft of the measurement model for the next major
+  release (background terms and estimators, order of operations, compartments,
+  stain classes, the DAPI-correction audit rule, sampling-dependent capabilities,
+  2-D projections, artifact and spot rules, decision log, proposed configuration
+  and regression targets). Documentation only; no behavior changes.
+
 ## [1.0.1] - 2026-11-12
 
 ### Fixed
