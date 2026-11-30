@@ -16,6 +16,13 @@ The downstream data model: two tables, and the helpers that join them cheaply.
 :mod:`downstream.signaling`): the nuclear core minus the image background, and
 the nuclear:cytoplasmic ratio. Every other row holds NaN there.
 
+**Measurement v3** (``docs/MEASUREMENT.md``) adds, per (nucleus × marker), the
+compartment means ``m_<comp>`` and the floor ``floor`` at ``assemble``, and the
+audited spaces ``bgsub``, ``above_neg``, ``dapi_field``, ``dapi_cell``, ``nc``
+(and ``v3``, each row's audited value) at the ``measurement`` step, which also
+writes ``measurement_resolved.json``: which space each marker is read in.
+:meth:`Data.space_for` follows that file unless the config names a space.
+
 ``channel`` is the acquisition channel index the marker was measured on. It is
 not an analysis axis; it is the evidence behind the "these two panels could share
 a gate" advisory in :mod:`downstream.scope`: same channel index means the same
@@ -51,8 +58,10 @@ RAW = "raw"
 DAPI_NORM = "dapi_norm"
 NUC_BGSUB = "nuc_bgsub"
 NC_RATIO = "nc_ratio"
-SPACES = (RAW, DAPI_NORM)                       # what markers.<m>.space may declare
-ALL_SPACES = (RAW, DAPI_NORM, NUC_BGSUB, NC_RATIO)
+V3_SPACES = ("bgsub", "above_neg", "dapi_field", "dapi_cell", "nc", "v3")
+SPACES = (RAW, DAPI_NORM) + V3_SPACES[:5]       # what markers.<m>.space may declare
+ALL_SPACES = (RAW, DAPI_NORM, NUC_BGSUB, NC_RATIO) + V3_SPACES
+RESOLVED_NAME = "measurement_resolved.json"
 CHANNEL = "channel"
 
 # Columns of ``cells`` that describe identity/geometry rather than an experimental
@@ -66,7 +75,13 @@ ID_COLUMNS = {
     "dapi", "area", "cy", "cx", "cz",
     "control_for", "positive_for",
     "in_colony", "dist_edge_um", "r_center_um", "r_norm",
-}
+    # measurement v3 geometry and field regime (cell-level, not conditions)
+    "n_planes", "volume_um3", "diameter_um", "stacked_fraction", "height_um",
+    "nn_distance_um", "n_neighbors_15um", "touches_border", "regime", "free_fraction",
+    "dapi_floor", "secondary_only", "unstained",
+} | {f"n_{c}" for c in ("whole", "rim", "core0.65", "core1.3", "core2", "corezt", "ring",
+                        "territory", "cap")} \
+  | {f"dapi_m_{c}" for c in ("whole", "core0.65", "core1.3", "core2", "corezt")}
 
 
 @dataclass
@@ -75,6 +90,7 @@ class Data:
 
     cells: pd.DataFrame
     intensities: pd.DataFrame
+    resolved: dict | None = None      # measurement_resolved.json (v3 audit), marker → choice
 
     # -- construction ------------------------------------------------------
 
@@ -90,6 +106,13 @@ class Data:
             )
         data = cls(pd.read_parquet(cells_path), pd.read_parquet(intens_path))
         data.validate()
+        resolved = out_dir / RESOLVED_NAME
+        if resolved.exists():
+            import json
+            try:
+                data.resolved = json.loads(resolved.read_text())
+            except ValueError:
+                logger.warning("unreadable %s: markers read as in v2", resolved)
         return data
 
     def save(self, out_dir: Path) -> None:
@@ -120,7 +143,7 @@ class Data:
         intens = self.intensities[keep[old]].reset_index(drop=True)
         intens["cell_uid"] = new_uid[intens["cell_uid"].to_numpy()]
         cells["cell_uid"] = np.arange(len(cells), dtype=np.int64)
-        return Data(cells=cells, intensities=intens)
+        return Data(cells=cells, intensities=intens, resolved=self.resolved)
 
     # -- accessors ---------------------------------------------------------
 
@@ -180,7 +203,14 @@ class Data:
         """
         from .signaling.catalog import settings as sig_settings
         from .signaling.readouts import readout_for
+        spec = (marker_cfg.get("markers") or {}).get(marker) or {}
         readout = readout_for(marker, marker_cfg)
+        # v3: the audit's choice, unless the config names a space for this marker
+        res = (self.resolved or {}).get(str(marker))
+        if res and readout is None and not spec.get("space"):
+            space = str(res.get("space"))
+            if self._measured(marker, space):
+                return space
         if readout is not None:
             space = readout.space(sig_settings(marker_cfg))
             if self._measured(marker, space):
@@ -193,7 +223,6 @@ class Data:
                                marker, readout.name, space)
             return RAW
         default = marker_cfg.get("default_space", DAPI_NORM)
-        spec = (marker_cfg.get("markers") or {}).get(marker) or {}
         space = str(spec.get("space", default))
         if space not in SPACES:
             raise ValueError(f"marker {marker!r}: space must be one of {SPACES}, got {space!r}.")
@@ -234,4 +263,5 @@ def select_values(frame: pd.DataFrame, spaces) -> np.ndarray:
 
 
 __all__ = ["Data", "CELLS_NAME", "INTENSITIES_NAME", "RAW", "DAPI_NORM", "NUC_BGSUB",
-           "NC_RATIO", "SPACES", "ALL_SPACES", "CHANNEL", "ID_COLUMNS", "select_values"]
+           "NC_RATIO", "SPACES", "ALL_SPACES", "V3_SPACES", "CHANNEL", "ID_COLUMNS",
+           "RESOLVED_NAME", "select_values"]

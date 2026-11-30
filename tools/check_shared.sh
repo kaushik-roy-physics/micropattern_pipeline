@@ -23,6 +23,9 @@ src/image_processing/compartments.py
 src/image_processing/measurement.py
 src/image_processing/spots.py
 tests/test_measurement.py
+tests/test_measurement_audit.py
+src/downstream/measurement.py
+src/downstream/plots/measurement.py
 src/image_processing/directory_walker.py
 src/image_processing/image_loader.py
 src/image_processing/intensity_extractor.py

@@ -252,3 +252,45 @@ def test_blurred_planes_are_not_empty(tmp_path):
     # planes 0-1 and 9 are outside the slab by > 2 planes, but blurred tissue is still there
     assert info["empty_planes"] == []
     assert info["background"]["1"]["offset"]["estimator"] == "image_p0.5"
+
+
+def test_distance_profiles_and_ffqc_grid(tmp_path):
+    """Profile of the known sparse field: nucleus 1000 and cytoplasm 300 above the
+    floor, so the profile steps from ~1147 inside to ~447 in the first ring pixels;
+    the flat-field grid of a uniform background is 1 everywhere it is defined."""
+    lab, chans, _ = _sparse_field(np.random.default_rng(0))
+    _write(tmp_path / "f", lab, chans, zstack=True)
+    ms.measure(tmp_path / "f", CFG, "3d", saturation_value=65535)
+    info = json.loads((tmp_path / "f" / ms.META_NAME).read_text())
+    prof = info["profiles"]
+    d = np.array(prof["distance_px"])
+    m = np.array(prof["mean"]["1"])
+    assert d[0] == -ms.PROFILE_IN_PX and d[-1] == ms.PROFILE_OUT_PX
+    inside = m[(d < -2) & np.isfinite(m)]
+    outside = m[(d >= 3) & (d <= 6)]
+    assert inside.min() > 1000 and np.all(outside < 600) and np.all(outside > 300)
+    z = np.load(tmp_path / "f" / ms.FFQC_NAME)
+    assert z["all_ch1"].shape == (ms.FFQC_GRID, ms.FFQC_GRID)
+    free = z["free_ch1"][np.isfinite(z["free_ch1"])]
+    assert free.size and np.allclose(free, 1.0, atol=0.05)
+
+
+def test_junction_split(tmp_path):
+    """A bright membrane line through the ring is assigned to ringjunc, not ringcyto."""
+    shape = (1, 80, 80)
+    lab = _cylinders(shape, [(40, 40)], 8, 0, 0)
+    base = 100.0 * np.ones(shape)
+    mem = base + 200.0 * (lab == 0)
+    yy, xx = np.indices(shape[1:])
+    ring_line = np.abs(np.hypot(yy - 40, xx - 40) - 12) < 1.0      # membrane at 12 px
+    mem[0][ring_line] += 2000
+    chans = [base + 2000 * (lab > 0), mem]
+    _write(tmp_path / "f", lab, chans, zstack=False, mode="2d")
+    cfg = {"channels": {"dapi_index": 0, "marker_channels": [1]},
+           "measurement": {"junction_channels": [1], "body_k": 0.0,
+                           "compartments": {"ring_inner_um": 1.3, "ring_outer_um": 10.0},
+                           "background": {"min_free_px": 50, "min_free_region_um2": 5}}}
+    ms.measure(tmp_path / "f", cfg, "2d")
+    cells = pd.read_parquet(tmp_path / "f" / ms.CELLS_NAME)
+    junc, cyto = cells["ringjunc1__ch1__mean"].iloc[0], cells["ringcyto1__ch1__mean"].iloc[0]
+    assert junc > cyto + 1000

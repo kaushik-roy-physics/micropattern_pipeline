@@ -30,6 +30,11 @@ SECTIONS = [
      "Is every colony found, whole, round and the right size? Flagged colonies are "
      "named on the overlays; the ones listed in qc.exclude_flags are left out of "
      "everything below. Read this before trusting any profile."),
+    ("measurement", "Measurement audit (figures)",
+     "The evidence behind each measurement decision: field regimes, backgrounds and "
+     "their estimators, distance profiles, the erosion plateau, the nuclear-stain rule, "
+     "the spot rule, the flat field, and how each marker's result changes under each "
+     "alternative definition (docs/MEASUREMENT.md)."),
     ("compare", "Conditions compared",
      "Condition mean profiles ± 95% CI across replicates, on the µm grid (distance "
      "from the edge) and the normalized grid. The global p tests whether the whole "
@@ -243,6 +248,13 @@ def build_report(ctx) -> Path:
     sections = list(SECTIONS) + [(name, name.replace("_", " ").title(),
                                   "Produced by a custom analysis step.") for name in extra]
 
+    try:
+        from . import measurement as mv3
+        decisions_html = mv3.report_section(root)
+        if decisions_html:
+            parts.append(decisions_html)
+    except Exception:
+        logger.exception("report: measurement decisions section failed")
     for folder, title, blurb in sections:
         cards = _figure_cards(figures_root / folder, root)
         if not cards:

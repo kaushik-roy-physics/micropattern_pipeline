@@ -89,6 +89,7 @@ defaults:
       cap_planes: 2              # planes above/below each nucleus sampled for the axial leakage test (3-D, fine z only)
     body_channels: auto          # channels whose signal defines cell bodies (ringbody<c>, territorybody<c>): auto = every marker channel | [1, 2] | []
     body_k: 3.0                  # a voxel is cell body when its smoothed value clears the free level + k robust SD
+    junction_channels: []        # membranous channels (N-CAD, b-catenin) split into ringjunc / ringcyto by a ridge filter, e.g. [2]
     background:
       dark_frame: null           # optional dark image (shutter closed, same exposure); preferred camera-offset estimate when given
       free_distance_um: 15.0     # cell-free pixels lie farther than this from every nucleus
@@ -194,7 +195,38 @@ downstream:
   #   experiment  seg_mode                         (one scale everywhere)
   #   Colonies on one scale must have been stained and imaged alike: one
   #   antibody mix, one exposure. That is what makes their levels comparable.
-  default_space: dapi_norm       # dapi_norm | raw
+  default_space: dapi_norm       # dapi_norm | raw. Used only by preset legacy_v2 (and by markers the v3 audit
+                                 #   could not measure); under v3 every marker's space comes from the audit below
+
+  # -------------------------------------------------------------------------
+  # Measurement v3 readouts (docs/MEASUREMENT.md): the `measurement` step audits
+  # every choice on this plate's own data, applies it, and freezes it in
+  # measurement_frozen.yaml beside this file. An explicit value here always wins.
+  # -------------------------------------------------------------------------
+  measurement:
+    preset: v3                   # v3 | legacy_v2 (reads exactly what micropattern_pipeline 1.0.1 read: raw or DAPI-divided whole-nucleus medians)
+    negative_match: row           # which negative cells define the tissue floor t: plate | row (same plate row, e.g. E6 colonies) | stain_set
+    distance_bin_um: 25.0        # spatial assays: t per bin of distance from the colony edge (0 = one value)
+    spot_negative_rate: 0.001    # spot threshold k flags this share of negative-control tissue voxels
+    spot_default_k: 8.0          # k when the plate has no negative control
+    spot_fold_max: 1.5           # spots are removed only if their density does not follow the condition (p ≥ 0.05) and rises < this fold over the negative
+    debris_max_fraction: 0.05    # a field × marker whose debris covers more tissue than this is left out
+    saturation_max_fraction: 0.01  # nuclei with more clipped voxels than this are left out of the audit
+    body_channel: null           # marker whose cell-body mask defines the N:C cytoplasm (ringbody); null = each marker's own
+    flatfield_vignetting_min: 0.85  # corner/center of the estimated flat field below this → the audit recommends correction
+    audit:
+      enabled: true
+      dapi_slope_threshold: 0.5  # divide by DAPI only when more than half its variation is shared with the marker (slope β > this)
+      plateau_tolerance: 0.03    # erosion depth: the smallest after which a deeper core changes the value by < 3 %
+      covariates: true           # within-field slopes on height, volume, neighbors, stacking (diagnostic and sensitivity only)
+      min_cells: 100
+      n_perm: 2000
+      alpha: 0.05
+      seed: 0
+    markers: {}                  # per-marker overrides, e.g. {PITX2: {space: bgsub, compartment: core1.3}, cNODAL: {class: secreted, spots: keep}}
+                                 #   class: nuclear | shuttling | nuclear_pool | secreted | membrane
+                                 #   space: bgsub | above_neg | dapi_field | dapi_cell | nc | raw | dapi_norm
+    frozen: {}                   # normally empty: the frozen decisions live in measurement_frozen.yaml
   nuclear_stain: auto           # dna | histone | auto (from the nuclear channel's name, e.g. H2B → histone).
                                  #   A histone denominator (dapi_norm) is warned about and named in every caption
   markers: {}                    # e.g. {ISL1: {scope: plate}, ECAD: {space: raw}}

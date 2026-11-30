@@ -19,7 +19,14 @@ v2.0.1 / v1.0.1. Its own outputs, next to the masks:
 ``measurement.json``
     Settings and their hash, pixel sizes, projection, slab, regime, offset and
     per-plane floor per channel with the estimator used, body-mask thresholds,
-    capabilities switched on or off with the reason, debris, warnings.
+    capabilities switched on or off with the reason, debris, warnings, and the
+    field's **distance profiles**: the mean of every channel in 1-pixel bands
+    inside and outside the nuclei (MEASUREMENT.md Section 8.2, ring edges).
+``measurement_ffqc.npz``
+    A coarse illumination grid per channel (``all_ch<c>``: floor-subtracted
+    field over its median; ``free_ch<c>``: the cell-free surface over its median),
+    from which the plate audit estimates the flat field (Section 5.4) without
+    reading any image again.
 
 Nothing here decides how a marker is read. Choosing the compartment, space and
 spot policy is the downstream audit's job (Phase 2/3).
@@ -50,7 +57,10 @@ CELLS_NAME = "measurement_cells.parquet"
 SPOTS_NAME = "measurement_spots.parquet"
 CONTRIB_NAME = "measurement_spot_contrib.parquet"
 META_NAME = "measurement.json"
-SCHEMA_VERSION = 1
+FFQC_NAME = "measurement_ffqc.npz"
+SCHEMA_VERSION = 2
+FFQC_GRID = 32                     # blocks per side of the flat-field QC grid
+PROFILE_IN_PX, PROFILE_OUT_PX = 8, 16
 
 DEFAULTS: dict = {
     "enabled": True,
@@ -66,6 +76,7 @@ DEFAULTS: dict = {
         "cap_planes": 2,
     },
     "body_channels": "auto",         # auto = every marker channel | [indices] | []
+    "junction_channels": [],         # channels split into ringjunc / ringcyto (membranous stains)
     "body_k": 3.0,
     "background": {
         "dark_frame": None,
@@ -357,6 +368,16 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
     for c, body in bodies.items():
         emit(f"ringbody{c}", np.where(body, rg, 0)); comps_done.append(f"ringbody{c}")
         emit(f"territorybody{c}", np.where(body, terr, 0)); comps_done.append(f"territorybody{c}")
+    junction_info = {}
+    for c in [int(x) for x in (s.get("junction_channels") or [])]:
+        if c not in vols:
+            warnings.append(f"junction_channels: channel {c} not measured; skipped")
+            continue
+        base = np.where(bodies[c], rg, 0) if c in bodies else rg
+        ridge, junction_info[c] = _ridges(vols[c], base > 0)
+        emit(f"ringjunc{c}", np.where(ridge, base, 0)); comps_done.append(f"ringjunc{c}")
+        emit(f"ringcyto{c}", np.where(ridge, 0, base)); comps_done.append(f"ringcyto{c}")
+        del ridge, base
     del rg
     if caps["cap"]["on"]:
         emit("cap", cp.cap_labels(labels, int(cs["cap_planes"]))); comps_done.append("cap")
@@ -371,6 +392,10 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
         w = fz[zi.ravel()[sel]]
         sums = np.bincount(lab_flat[sel], weights=w, minlength=n_max + 1)
         cols[f"floor__ch{c}"] = np.where(nvox > 0, sums / np.maximum(nvox, 1), np.nan)
+
+    # ---- field-level diagnostics: distance profiles and flat-field grid --
+    profiles = _distance_profiles(labels, vols, channels, slab, terr)
+    _write_ffqc(out_dir / FFQC_NAME, vols, channels, slab, free, bginfo)
 
     # ---- geometry table -------------------------------------------------
     geo = _geometry(labels, present, n_max, px, dz, zmin, zmax, n_planes, slab, eq_diam_px)
@@ -406,6 +431,8 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
         "spots": {str(c): v for c, v in spot_qc.items()},
         "debris": debris_rows,
         "flatfield": {"mode": ff_mode, "map": s.get("flatfield_map"), "applied": bool(alt)},
+        "junctions": {str(c): v for c, v in junction_info.items()},
+        "profiles": profiles,
         "saturation_value": ceiling,
         "warnings": warnings,
     }
@@ -417,6 +444,99 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
                 mode, projection, f"N_z {n_z:g}" if is3d else "2-D", out_dir.name,
                 present.size, len(comps_done), regime)
     return True
+
+
+def _ridges(img: np.ndarray, within: np.ndarray) -> tuple[np.ndarray, dict]:
+    """Membrane ridges: Sato filter (scales 1 and 2 px) per plane, one Otsu
+    threshold over the *within* voxels of the whole stack (MEASUREMENT.md Section 3)."""
+    from skimage.filters import sato, threshold_otsu
+    resp = np.zeros(img.shape, np.float32)
+    for z in range(img.shape[0]):
+        if within[z].any():
+            resp[z] = sato(img[z], sigmas=(1, 2), black_ridges=False)
+    vals = resp[within]
+    if vals.size < 50 or np.ptp(vals) <= 0:
+        return np.zeros(img.shape, bool), {"threshold": None, "ridge_fraction": 0.0}
+    thr = float(threshold_otsu(vals))
+    ridge = (resp > thr) & within
+    on, off = img[ridge], img[within & ~ridge]
+    return ridge, {"threshold": thr, "ridge_fraction": float(ridge.sum() / within.sum()),
+                   "ridge_over_off": float(np.mean(on) / np.mean(off)) if on.size and off.size
+                   and np.mean(off) > 0 else None}
+
+
+def _distance_profiles(labels, vols, channels, slab, terr) -> dict:
+    """Mean of each channel in 1-px in-plane bands by signed distance from the
+    nuclear edge: d = -k inside (k-th pixel in from the edge), d = +k outside,
+    outside bands restricted to the cell territories. Planes of the slab only.
+
+    Field-level, raw values (the floor is subtracted downstream). The inner
+    edge of the ring is the end of the blur shoulder in this profile; with a
+    membrane stain, the outer edge is its peak (Section 8.2)."""
+    nz = labels.shape[0]
+    z0, z1 = (slab if nz > 1 else (0, 0))
+    nb = PROFILE_IN_PX + PROFILE_OUT_PX + 1
+    sums = {c: np.zeros(nb) for c in channels}
+    cnt = np.zeros(nb)
+    for z in range(z0, z1 + 1):
+        nuc = labels[z] > 0
+        if not nuc.any():
+            continue
+        d_in = ndi.distance_transform_edt(nuc)
+        d_out = ndi.distance_transform_edt(~nuc)
+        band = np.full(nuc.shape, -1, np.int64)
+        k_in = np.ceil(d_in).astype(np.int64)                # 1 = rim pixel
+        ok_in = nuc & (k_in <= PROFILE_IN_PX)
+        band[ok_in] = PROFILE_IN_PX - k_in[ok_in]            # rim → index PROFILE_IN_PX-1
+        k_out = np.ceil(d_out).astype(np.int64)
+        ok_out = (~nuc) & (terr[z] > 0) & (k_out <= PROFILE_OUT_PX)
+        band[ok_out] = PROFILE_IN_PX + k_out[ok_out]         # first outside px → PROFILE_IN_PX+1
+        sel = band >= 0
+        b = band[sel]
+        cnt += np.bincount(b, minlength=nb)[:nb]
+        for c in channels:
+            sums[c] += np.bincount(b, weights=vols[c][z][sel].astype(np.float64), minlength=nb)[:nb]
+    dist = [int(i - PROFILE_IN_PX) for i in range(nb)]      # px; negative inside, 0 unused
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return {"distance_px": dist, "n_px": cnt.astype(int).tolist(),
+                "mean": {str(c): np.where(cnt > 0, sums[c] / np.maximum(cnt, 1), np.nan).tolist()
+                         for c in channels}}
+
+
+def _write_ffqc(path: Path, vols, channels, slab, free, bginfo) -> None:
+    """Coarse illumination grids for the plate-level flat-field QC (Section 5.4)."""
+    nz = next(iter(vols.values())).shape[0]
+    z0, z1 = (slab if nz > 1 else (0, 0))
+    out = {}
+    for c in channels:
+        img = vols[c][z0:z1 + 1].mean(axis=0) if nz > 1 else vols[c][0]
+        off = float(bginfo[c]["offset"]["value"])
+        fl = float(np.median(bginfo[c]["floor"]["value"]))
+        out[f"all_ch{c}"] = _block_stat(img - fl, None, np.mean)
+        out[f"free_ch{c}"] = _block_stat(img - off, free, np.median)
+    out["free_mask_fraction"] = np.array(float(free.mean()))
+    np.savez_compressed(path, **out)
+
+
+def _block_stat(img: np.ndarray, mask: np.ndarray | None, stat) -> np.ndarray:
+    """FFQC_GRID x FFQC_GRID block statistics, divided by their overall median.
+    With *mask*, only masked pixels count; blocks with < 20 of them are NaN.
+    The all-pixel grid uses block means (a block median of a sparse field is the
+    floor, i.e. 0 after subtraction); the cell-free grid uses medians."""
+    g = FFQC_GRID
+    ys = np.linspace(0, img.shape[0], g + 1).astype(int)
+    xs = np.linspace(0, img.shape[1], g + 1).astype(int)
+    out = np.full((g, g), np.nan, np.float32)
+    for i in range(g):
+        for j in range(g):
+            blk = img[ys[i]:ys[i + 1], xs[j]:xs[j + 1]]
+            if mask is not None:
+                blk = blk[mask[ys[i]:ys[i + 1], xs[j]:xs[j + 1]]]
+                if blk.size < 20:
+                    continue
+            out[i, j] = stat(blk)
+    med = np.nanmedian(out) if np.isfinite(out).any() else np.nan
+    return (out / med).astype(np.float32) if np.isfinite(med) and med > 0 else out * np.nan
 
 
 def _json_default(o):
@@ -478,4 +598,4 @@ def _geometry(labels, present, n_max, px, dz, zmin, zmax, n_planes, slab, eq_dia
 
 
 __all__ = ["DEFAULTS", "settings", "measure", "is_current", "CHECKPOINT", "CELLS_NAME",
-           "SPOTS_NAME", "CONTRIB_NAME", "META_NAME"]
+           "SPOTS_NAME", "CONTRIB_NAME", "META_NAME", "FFQC_NAME", "SCHEMA_VERSION"]

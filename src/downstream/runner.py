@@ -46,6 +46,7 @@ def run(cfg: dict, datasets, out_dir: Path, step_names=None, force: bool = False
     provenance.write(out_dir)          # which code wrote these results
     ctx = Context(down_cfg, datasets, out_dir, force=force)
     ctx.skipped = skipped
+    ctx.experiment_root = experiment_root
     for name in sorted(skipped):
         _builtin_steps.set_aside(out_dir, name)
 

@@ -105,6 +105,20 @@ def step_colony(ctx) -> bool:
                        "Segment them first, or leave this dataset out (--datasets).",
                        name, k, total)
     jobs = [j for j in jobs if (j[1] / colony_mod.MASKS_NAME).exists()]
+    # Measurement v3 measures every compartment of every channel at extract time
+    # (MEASUREMENT.md); its values refill nuc_bgsub / nc_ratio at the measurement
+    # step, so re-reading those images here would only duplicate the work.
+    from . import measurement as mv3
+    if not mv3.is_legacy(ctx.cfg):
+        n_all = len(jobs)
+        jobs = [j for j in jobs if not (j[1] / "measurement_cells.parquet").exists()]
+        if n_all and not jobs:
+            logger.info("signaling: all %d image(s) carry the v3 measurement; their signaling "
+                        "readouts come from it (measurement step).", n_all)
+            return False
+        if len(jobs) < n_all:
+            logger.info("signaling: %d of %d image(s) lack the v3 measurement and are measured "
+                        "the v2 way.", len(jobs), n_all)
     if not jobs:
         raise RuntimeError("colony: no image has segmentation results. Run the "
                            "segmentation first.")
@@ -278,7 +292,22 @@ def step_assemble(ctx) -> None:
 # 3. Quality control
 # ---------------------------------------------------------------------------
 
-@register("qc", after=["assemble"],
+@register("measurement", after=["assemble"],
+          config_keys=["measurement", "conditions", "markers", "signaling", "marker_aliases",
+                       "exclude_markers"],
+          description="Measurement v3 audit: compartment, background, spots, nuclear-stain "
+                      "rule; resolves every marker's readout (docs/MEASUREMENT.md)")
+def step_measurement(ctx) -> None:
+    from . import measurement as mv3
+    _invalidate(ctx)
+    ctx._cache.pop("all_data", None)
+    mv3.run_step(ctx)
+    _invalidate(ctx)
+    ctx._cache.pop("all_data", None)
+    ctx._cache.pop("caption", None)
+
+
+@register("qc", after=["assemble", "measurement"],
           config_keys=["qc", "colony", "conditions", "markers", "default_space", "signaling",
                        "nuclear_stain"],
           description="Colony geometry flags, per-colony staining QC, overlay galleries")
@@ -578,6 +607,10 @@ def _caption(ctx) -> str:
         signaling = {m: lab for m, (lab, _) in sig_ref.unit_labels(ref).items()}
         signaling.update({m: spaces[m] for m in sig_mod.classify_all(markers, ctx.cfg)
                           if m not in signaling})
+        from . import measurement as mv3
+        signaling.update({m: lab for m, lab in mv3.caption_labels(ctx.out).items()
+                          if m in spaces and m not in signaling
+                          and spaces[m] in mv3.V3_SPACES})
         names = _nuclear_names(ctx)
         kind = cap_mod.nuclear_stain_kind(names, ctx.cfg)
         return cap_mod.normalization_caption(

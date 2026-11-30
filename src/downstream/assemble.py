@@ -43,6 +43,7 @@ from selection import Selection
 
 from . import colony as colony_mod
 from .data import CELLS_NAME, CHANNEL, DAPI_NORM, NC_RATIO, NUC_BGSUB, RAW, Data
+from . import measurement as mv3
 from .signaling import measure as sig_measure
 
 logger = logging.getLogger(__name__)
@@ -185,6 +186,7 @@ def assemble(datasets, cfg: dict, out_dir: Path) -> Data:
     summary: list[dict] = []
     field_id = 0
     cell_offset = 0
+    v3 = mv3.Collector(cfg)          # measurement v3 tables (MEASUREMENT.md Section 12)
 
     colony_rows: list[dict] = []
     for ds, man in iter_manifests(datasets, cfg):
@@ -198,6 +200,8 @@ def assemble(datasets, cfg: dict, out_dir: Path) -> Data:
         dapi_l, area_l, cen_l = [], [], []
         geo_l: list[dict] = []
         n_cells_l: list[int] = []
+        v3_cells_l: list[pd.DataFrame] = []
+        dapi_index = int((ds.cfg.get("channels") or {}).get("dapi_index", 0))
         field_l: list[int] = []
         marker_frames: list[pd.DataFrame] = []
         n_missing = n_empty = n_no_colony = 0
@@ -248,6 +252,9 @@ def assemble(datasets, cfg: dict, out_dir: Path) -> Data:
             raw_i = d.get("raw_intensities") or {}
             norm_i = d.get("dapi_normalized_intensities") or {}
             signal = _signaling_columns(jpath.parent, d.get("labels", np.arange(1, n + 1)), n)
+            v3_cells, v3_chan = v3.add(field_id, ds.name, str(row["result_dir"]), jpath.parent,
+                                       d.get("labels"), uid, ch2marker, dapi_index)
+            v3_cells_l.append(pd.DataFrame(v3_cells, index=np.arange(n)))
             for ch, marker in ch2marker.items():
                 if marker.strip().lower() in exclude or ch not in raw_i:
                     continue
@@ -261,6 +268,7 @@ def assemble(datasets, cfg: dict, out_dir: Path) -> Data:
                     DAPI_NORM: norm_vals,
                     NUC_BGSUB: signal.get(ch, {}).get(NUC_BGSUB, np.full(n, np.nan, np.float32)),
                     NC_RATIO: signal.get(ch, {}).get(NC_RATIO, np.full(n, np.nan, np.float32)),
+                    **v3_chan.get(int(ch), {}),
                 }))
 
             # Measurement health, one row per channel present. `.get` throughout:
@@ -328,6 +336,10 @@ def assemble(datasets, cfg: dict, out_dir: Path) -> Data:
         for col in meta.columns:
             if col not in block.columns:
                 block[col] = meta[col].to_numpy()
+        v3_block = pd.concat(v3_cells_l, ignore_index=True)
+        if len(v3_block.columns):
+            block = pd.concat([block, v3_block.drop(columns=[c for c in v3_block.columns
+                                                             if c in block.columns])], axis=1)
         cell_blocks.append(block)
         inten_blocks.extend(marker_frames)
 
@@ -363,6 +375,9 @@ def assemble(datasets, cfg: dict, out_dir: Path) -> Data:
     data = Data(cells=cells, intensities=intensities)
     data.validate()
     data.save(out_dir)
+    v3.write(out_dir)
+    # an earlier audit's resolution belongs to the old tables
+    (Path(out_dir) / mv3.RESOLVED_NAME).unlink(missing_ok=True)
     pd.DataFrame(summary).to_csv(Path(out_dir) / "assemble_summary.csv", index=False)
     if channel_qc:
         pd.DataFrame(channel_qc).to_csv(Path(out_dir) / CHANNEL_QC_NAME, index=False)
