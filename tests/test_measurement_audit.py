@@ -217,3 +217,14 @@ def test_helpers():
     dose = np.array([0, 0.01, 0.03, 0.1, 0.3, 1, 3, 10])
     resp = 1 + 9 / (1 + (0.3 / np.where(dose > 0, dose, 1e-9)) ** 1.2)
     assert abs(mv3.hill_ec50(dose, resp) - 0.3) / 0.3 < 0.05
+
+
+def test_truncated_and_clipped_nuclei_get_no_v3_value(tmp_path):
+    data, f, s = _plate(np.random.default_rng(10))
+    cells = data.cells
+    cells.loc[cells.index[:30], "touches_border"] = True
+    data.intensities.loc[data.intensities.index[100:110], "sat_nuc"] = 0.05
+    au, _ = _audit(tmp_path, data, f, s)
+    bg = data.intensities["bgsub"].to_numpy()
+    assert np.isnan(bg[:30]).all() and np.isnan(bg[100:110]).all()
+    assert np.isfinite(bg[30:100]).all()

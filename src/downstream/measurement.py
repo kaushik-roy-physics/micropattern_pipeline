@@ -123,6 +123,7 @@ DEFAULTS: dict = {
     "spot_fold_max": 1.5,
     "debris_max_fraction": 0.05,
     "saturation_max_fraction": 0.01,
+    "exclude_border": True,           # nuclei touching the image edge get no v3 value
     "body_channel": None,             # marker whose cell-body mask defines ringbody; None = own
     "audit": {
         "enabled": True,
@@ -978,6 +979,11 @@ class Audit:
             maps[f"{seg}_ch{int(ch)}_raw"] = F.astype(np.float32)
         if maps:
             np.savez_compressed(self.out / FLATFIELD_NAME, **maps)
+            # one file per projection with ch<c> keys: usable as measurement.flatfield_map
+            for seg in {k.split("_ch")[0] for k in maps}:
+                usable = {f"ch{k.split('_ch')[1]}": v for k, v in maps.items()
+                          if k.startswith(f"{seg}_ch") and not k.endswith("_raw")}
+                np.savez_compressed(self.out / f"flatfield_map_{seg}.npz", **usable)
         return rows
 
     def _image_shape(self, cells) -> tuple | None:
@@ -1008,7 +1014,20 @@ class Audit:
         marker_arr = intens["marker"].astype(str).to_numpy()
         uid_all = intens["cell_uid"].to_numpy()
         seg_rows = seg[uid_all]
+        # cell-filling components shared between channels, in each marker's negatives
+        ring_bg = (intens["m_ring"] - intens["floor"]).to_numpy(float)
         wide_ring = {}
+        for (sm, m), ix in pd.Series(np.arange(len(intens))).groupby([seg_rows, marker_arr]).groups.items():
+            ix = np.asarray(list(ix))
+            wide_ring[(sm, m)] = pd.Series(ring_bg[ix], index=uid_all[ix])
+        for sm in np.unique(seg_rows):
+            wr = pd.DataFrame({m: ser for (seg_k, m), ser in wide_ring.items() if seg_k == sm})
+            for m in wr.columns:
+                negm = pd.Series(self.controls.mask_for(m)[wr.index.to_numpy()], index=wr.index)
+                cross_rows += [{"seg_mode": sm, **r} for r in self.cross_channel(wr, m, negm)]
+        self._wide_ring = wide_ring
+        self._cross = pd.DataFrame(cross_rows)
+        blank_rows = []
         for (sm, marker), idx in pd.Series(np.arange(len(intens))).groupby(
                 [seg_rows, marker_arr]).groups.items():
             idx = np.asarray(list(idx))
@@ -1050,6 +1069,23 @@ class Audit:
                                     float(self.s["debris_max_fraction"]), "field_id"])
             if drop_f:
                 value[np.isin(self.cell_col("field_id", uid), list(drop_f))] = np.nan
+            # truncated nuclei and nuclei clipped at the detector ceiling (Section 5.1)
+            excl = np.zeros(len(block), bool)
+            if self.s.get("exclude_border", True) and "touches_border" in self.data.cells:
+                excl |= pd.Series(self.cell_col("touches_border", uid)).fillna(False).astype(bool).to_numpy()
+            satcol = "sat_ring" if comp in ("ring", "ringbody", "territory", "territorybody",
+                                            "ringjunc", "ringcyto") else "sat_nuc"
+            if satcol in block:
+                excl |= block[satcol].to_numpy(float) > float(self.s["saturation_max_fraction"])
+            value[excl] = np.nan
+            # near-blank field x marker: flagged, never dropped (a true negative looks the same)
+            fmed = pd.Series(block["m_whole"].to_numpy(float) - floor).groupby(
+                self.cell_col("field_id", uid)).median()
+            for f_, v_ in fmed[fmed < float(self.s["blank_margin"])].items():
+                blank_rows.append({"seg_mode": sm, "marker": marker, "field_id": int(f_),
+                                   "median_whole_minus_floor": float(v_),
+                                   "is_negative_control_field": bool(np.mean(
+                                       neg[self.cell_col("field_id", uid) == f_]) > 0.5)})
             # tissue floor
             t, t_tab, t_src = self.tissue_floor(block, value, neg, marker)
             if len(t_tab):
@@ -1080,6 +1116,7 @@ class Audit:
                 nrb = block["n_ringbody"].to_numpy(float)
                 with np.errstate(invalid="ignore", divide="ignore"):
                     nc = np.where((rb > 0) & (nrb >= min_ring), value / rb, np.nan)
+                nc[excl] = np.nan
             # write the columns
             new[BGSUB][idx] = value
             new["t_floor"][idx] = t
@@ -1098,9 +1135,6 @@ class Audit:
             if chosen is None:
                 chosen = value
             new[V3][idx] = chosen
-            # ring wide table for the cross-channel check
-            wide_ring[(sm, marker)] = pd.Series((block["m_ring"] - block["floor"]).to_numpy(float),
-                                                index=uid)
             fids = np.unique(self.cell_col("field_id", uid))
             edges = self.ring_edges(marker, fids)
             if edges:
@@ -1137,12 +1171,6 @@ class Audit:
                                           adj, neg)
             resolved.setdefault(marker, {"units": {}})["units"][sm] = {
                 "class": cls, "compartment": comp, "space": space, "spots": sp["policy"]}
-        # cross-channel components, per seg_mode
-        for sm in np.unique(seg_rows):
-            wr = pd.DataFrame({m: s for (s_, m), s in wide_ring.items() if s_ == sm})
-            for m in wr.columns:
-                negm = pd.Series(self.controls.mask_for(m)[wr.index.to_numpy()], index=wr.index)
-                cross_rows += [{"seg_mode": sm, **r} for r in self.cross_channel(wr, m, negm)]
         # marker-level space for Data.space_for
         for marker, r in resolved.items():
             spaces = {u["space"] for u in r["units"].values()}
@@ -1159,6 +1187,7 @@ class Audit:
         self._refill_signaling(intens, resolved)
         data.intensities = intens
         self.tables = {"t": pd.DataFrame(t_rows), "cross": pd.DataFrame(cross_rows),
+                       "blank": pd.DataFrame(blank_rows),
                        "covariates": pd.DataFrame(cov_rows), "ring_edges": pd.DataFrame(edge_rows),
                        "sensitivity": pd.DataFrame(sens_rows)}
         return resolved
@@ -1219,6 +1248,17 @@ class Audit:
             alts[f"spots {'kept' if sp['policy'] == 'remove' else 'removed'} {comp}"] = other
         if adj is not None:
             alts[f"covariate-adjusted {comp}"] = adj
+        cr = getattr(self, "_cross", pd.DataFrame())
+        if len(cr):
+            comp_rows = cr[(cr["seg_mode"] == sm) & (cr["marker"] == marker) & cr["component"]]
+            uidb = block["cell_uid"].to_numpy()
+            for _, c in comp_rows.iterrows():
+                other = self._wide_ring.get((sm, c["other"]))
+                if other is None:
+                    continue
+                o = other.reindex(uidb).to_numpy(float)
+                alts[f"{comp} − {c['slope_k']:.3f} × {c['other']} ring (nonspecific component removed)"] = \
+                    value - c["slope_k"] * o
         if cls == SHUTTLING:
             rb = block["m_ringbody"].to_numpy(float) - floor
             rg = block["m_ring"].to_numpy(float) - floor
@@ -1330,6 +1370,7 @@ class Audit:
                 ctx_write_table(tab, {"t": "tissue_floor.csv", "cross": "cross_channel.csv",
                                       "covariates": "covariate_slopes.csv",
                                       "ring_edges": "ring_edges.csv",
+                                      "blank": "blank_fields.csv",
                                       "sensitivity": "sensitivity_summary.csv"}[name])
         sens = getattr(self, "tables", {}).get("sensitivity", pd.DataFrame())
         for m, part in (sens.groupby("marker") if len(sens) else []):
