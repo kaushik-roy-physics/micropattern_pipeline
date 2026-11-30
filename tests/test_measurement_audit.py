@@ -239,3 +239,18 @@ def test_debris_that_follows_condition_drops_no_field(tmp_path):
     f.loc[f["field_id"] == 2, "debris_fraction"] = 0.6                     # one bad dose-0 field
     au, _ = _audit(tmp_path, data, f, s)
     assert au.decisions["3d|PITX2"]["debris_fields_dropped"] == [2]
+
+
+def test_mixed_field_with_tissue_as_cell_free_gets_the_plate_haze(tmp_path):
+    """AW65-like: sparse / empty-plane fields read offset + 60; one mixed field's
+    'cell-free' pixels are tissue (offset + 300). Its floor becomes offset + 60."""
+    data, f, s = _plate(np.random.default_rng(12))
+    n = len(f)
+    f = f.assign(projection="none (3-D)", offset=500.0, regime="sparse",
+                 floor_estimators="cell_free", floor_median=560.0 + np.arange(n) % 3)
+    f.loc[f["field_id"] == 5, ["regime", "floor_median"]] = ["mixed", 800.0]
+    f.loc[f["field_id"] == 6, ["regime", "floor_median"]] = ["mixed", 563.0]      # fine
+    au, _ = _audit(tmp_path, data, f, s)
+    fx = au.floor_fixes
+    assert list(fx["field_id"]) == [5]
+    assert abs(fx["floor_used"].iloc[0] - 561.0) < 1.5

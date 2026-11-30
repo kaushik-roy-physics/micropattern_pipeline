@@ -171,6 +171,21 @@ classified *confluent*, "cell-free" pixels are rejected, because pixels 10 µm
 from a nucleus are still inside cells (b-catenin "free" level 1,400 against an
 offset of 530 on the AW65 plate).
 
+**Plate-level check of mixed fields.** The regime is decided per field, and a
+*mixed* field (2 to 15 % free area) can still have tissue where its masks have
+none. The `measurement` step therefore compares every mixed field's cell-free floor
+with the plate's reference fields of the same projection and channel: fields whose
+floor cannot be inside tissue (empty planes, or cell-free pixels of a sparse
+field). A mixed field whose haze (floor − offset) exceeds the reference haze by more
+than 5 robust SD of the reference fields and by more than 25 % of the haze is given
+its own offset plus the reference haze; every replacement is listed in
+`floor_corrections.csv`. On the regression plates (Section 13) this changed nothing
+on E3, SMAD2/3 or the micropatterns, where mixed fields agree with the reference
+(E3: 532 against 539 to 550 from empty planes; SMAD2/3: 631 against 626 from sparse
+fields), and it corrected the AW65 lateral mesoderm, where mixed fields read 848
+against 590 in sparse fields: b-catenin fills the cytoplasm there, and the stacks
+were trimmed to the tissue, so no empty plane exists.
+
 ### Tissue floor $t$, per marker
 
 Only a cell that is negative by definition sees it. The pipeline takes it from
@@ -628,7 +643,7 @@ concatenation.
 | `<experiment>/measurement_frozen.yaml` | Section 10 |
 | `tables/measurement_audit.csv` | the decision table: class, compartment, space, spots, k, $t$ source, and where each came from |
 | `tables/background.csv`, `measurement_regimes.csv` | offsets, floors and regimes of every field |
-| `tables/tissue_floor.csv`, `cross_channel.csv`, `covariate_slopes.csv`, `ring_edges.csv`, `blank_fields.csv`, `flatfield_qc.csv` | the evidence behind each decision |
+| `tables/tissue_floor.csv`, `cross_channel.csv`, `covariate_slopes.csv`, `ring_edges.csv`, `blank_fields.csv`, `flatfield_qc.csv`, `floor_corrections.csv` | the evidence behind each decision |
 | `tables/sensitivity_summary.csv`, `sensitivity_<marker>.csv` | headline numbers under each alternative: top and bottom condition, contrast, contrast / IQR, rank correlation with the primary, positive fraction at the negative P99 in that alternative, EC50 per facet when a numeric dose column has ≥ 4 levels, and a flag when the direction reverses, the EC50 moves more than twofold, or the condition order changes by more than the primary readout's own noise: ρ with the primary below both 0.8 and the primary's split-half ρ (even vs odd fields) minus 0.2. A fixed ρ cut fires on noise when conditions include replicates or sit on a plateau |
 | `flatfield_estimate.npz`, `flatfield_map_<projection>.npz` | Section 5.4 |
 | `figures/measurement/` | regimes, backgrounds, distance profiles, flat field, and per marker the erosion plateau, the nuclear-stain rule, the spot rule and the sensitivity plot |

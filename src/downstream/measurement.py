@@ -741,6 +741,42 @@ class Audit:
         cnt = sp.groupby("cell_uid").size()
         return cnt.reindex(block["cell_uid"].to_numpy()).fillna(0).to_numpy(float)
 
+    def floor_checks(self) -> pd.DataFrame:
+        """Plate-level check of the per-field floors (MEASUREMENT.md Section 4).
+
+        A mixed field's cell-free pixels can still be tissue: on the AW65 lateral
+        mesoderm (b-catenin in all cytoplasm, stacks trimmed to the tissue) mixed
+        fields read 848 counts against 590 in sparse fields and an offset of 545.
+        Reference fields are those whose floor cannot be inside tissue: empty planes,
+        or cell-free pixels of a sparse field. A mixed field whose cell-free floor
+        exceeds the reference haze by more than 5 robust SD of the reference fields
+        and by more than 25 % of the haze gets its own offset plus the reference
+        haze instead. Returns one row per field × channel replaced, with the shift."""
+        f = self.fields
+        need = {"floor_estimators", "regime", "floor_median", "offset", "projection"}
+        if not len(f) or not need <= set(f.columns):
+            return pd.DataFrame()
+        rows = []
+        for (proj, ch), part in f.groupby(["projection", "channel"], dropna=False):
+            est = part["floor_estimators"].astype(str)
+            ref = part[est.str.contains("empty_planes") |
+                       ((part["regime"] == "sparse") & est.str.contains("cell_free"))]
+            cand = part[(part["regime"] == "mixed") & est.str.contains("cell_free")]
+            if len(ref) < 3 or not len(cand):
+                continue
+            haze = ref["floor_median"].astype(float) - ref["offset"].astype(float)
+            h0, sd = float(np.median(haze)), robust_sd(haze)
+            for _, r in cand.iterrows():
+                h = float(r["floor_median"]) - float(r["offset"])
+                if h - h0 > max(5 * (sd if np.isfinite(sd) else 0), 0.25 * max(h0, 1.0)):
+                    rows.append({"field_id": int(r["field_id"]), "channel": int(ch),
+                                 "marker": r["marker"], "projection": proj,
+                                 "floor_cell_free": float(r["floor_median"]),
+                                 "floor_used": float(r["offset"]) + h0,
+                                 "shift": float(r["offset"]) + h0 - float(r["floor_median"]),
+                                 "reference_fields": len(ref), "reference_haze": h0})
+        return pd.DataFrame(rows)
+
     def debris_fields(self, marker: str, uid) -> set:
         """Fields left out for debris: above ``debris_max_fraction`` AND an outlier
         (robust z > 3.5) among fields of the same condition.
@@ -1039,6 +1075,24 @@ class Audit:
         marker_arr = intens["marker"].astype(str).to_numpy()
         uid_all = intens["cell_uid"].to_numpy()
         seg_rows = seg[uid_all]
+        # floors that a plate-level check rejects (mixed fields whose cell-free pixels are tissue)
+        self.floor_fixes = self.floor_checks()
+        if len(self.floor_fixes):
+            fid_rows = self.data.cells["field_id"].to_numpy()[uid_all]
+            ch_rows = intens["channel"].to_numpy()
+            shift = pd.Series(self.floor_fixes["shift"].to_numpy(),
+                              index=pd.MultiIndex.from_arrays([self.floor_fixes["field_id"],
+                                                               self.floor_fixes["channel"]]))
+            sh = shift.reindex(pd.MultiIndex.from_arrays([fid_rows, ch_rows])).fillna(0).to_numpy()
+            intens["floor"] = (intens["floor"].to_numpy(float) + sh).astype(np.float32)
+            dapi = self.floor_fixes[self.floor_fixes["marker"].astype(str) == "DAPI"]
+            if len(dapi) and "dapi_floor" in self.data.cells:
+                ds = pd.Series(dapi["shift"].to_numpy(), index=dapi["field_id"].to_numpy())
+                cf = self.data.cells["field_id"].map(ds).fillna(0).to_numpy()
+                self.data.cells["dapi_floor"] = self.data.cells["dapi_floor"].to_numpy(float) + cf
+            self.notes.append(f"{len(self.floor_fixes)} field x channel floor(s) replaced by the "
+                              "plate reference haze (floor_corrections.csv)")
+            logger.warning("measurement: %s", self.notes[-1])
         # cell-filling components shared between channels, in each marker's negatives
         ring_bg = (intens["m_ring"] - intens["floor"]).to_numpy(float)
         wide_ring = {}
@@ -1208,7 +1262,7 @@ class Audit:
         self._refill_signaling(intens, resolved)
         data.intensities = intens
         self.tables = {"t": pd.DataFrame(t_rows), "cross": pd.DataFrame(cross_rows),
-                       "blank": pd.DataFrame(blank_rows),
+                       "blank": pd.DataFrame(blank_rows), "floor": self.floor_fixes,
                        "covariates": pd.DataFrame(cov_rows), "ring_edges": pd.DataFrame(edge_rows),
                        "sensitivity": pd.DataFrame(sens_rows)}
         return resolved
@@ -1418,6 +1472,7 @@ class Audit:
                                       "covariates": "covariate_slopes.csv",
                                       "ring_edges": "ring_edges.csv",
                                       "blank": "blank_fields.csv",
+                                      "floor": "floor_corrections.csv",
                                       "sensitivity": "sensitivity_summary.csv"}[name])
         sens = getattr(self, "tables", {}).get("sensitivity", pd.DataFrame())
         for m, part in (sens.groupby("marker") if len(sens) else []):
@@ -1555,7 +1610,9 @@ def report_section(root: Path) -> str:
                           ("cross_channel.csv", "Cell-filling components shared between channels "
                                                 "in negative cells"),
                           ("covariate_slopes.csv", "Within-field covariate slopes (diagnostic)"),
-                          ("ring_edges.csv", "Ring edges read from the distance profiles")):
+                          ("ring_edges.csv", "Ring edges read from the distance profiles"),
+                          ("floor_corrections.csv", "Field floors replaced by the plate reference "
+                                                    "(cell-free pixels that were tissue)")):
         pth = tdir / name
         if pth.exists():
             parts.append(f'<h3>{html.escape(caption)} <a href="tables/{name}">({name})</a></h3>')
