@@ -235,3 +235,20 @@ def test_legacy_extraction_untouched(tmp_path):
     (tmp_path / "img" / ms.CHECKPOINT).unlink()
     IntensityExtractor(on).process(img, force=False)
     assert (tmp_path / "img" / ms.CHECKPOINT).exists()
+
+
+def test_blurred_planes_are_not_empty(tmp_path):
+    """A stack trimmed close to the tissue: planes beyond the last nucleus still carry
+    blurred tissue light, so they must not be used as 'empty' background planes."""
+    from scipy.ndimage import gaussian_filter1d
+    shape = (10, 120, 120)
+    ys, xs = np.meshgrid(np.arange(8, 120, 15), np.arange(8, 120, 15), indexing="ij")
+    lab = _cylinders(shape, list(zip(ys.ravel(), xs.ravel())), 6, 4, 6)
+    blur = lambda v: gaussian_filter1d(v.astype(float), sigma=2.5, axis=0)   # axial blur
+    chans = [120 + blur(3000 * (lab > 0)), 120 + blur(800 * (lab > 0) + 400), 120 + blur(400 * (lab > 0))]
+    _write(tmp_path / "f", lab, chans, zstack=True)
+    ms.measure(tmp_path / "f", CFG, "3d")
+    info = json.loads((tmp_path / "f" / ms.META_NAME).read_text())
+    # planes 0-1 and 9 are outside the slab by > 2 planes, but blurred tissue is still there
+    assert info["empty_planes"] == []
+    assert info["background"]["1"]["offset"]["estimator"] == "image_p0.5"

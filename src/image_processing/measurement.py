@@ -155,13 +155,15 @@ def _channel_volumes(out_dir: Path, channels: list[int], mode: str, is_zstack: b
         stacks = {c: tifffile.imread(out_dir / f"ch{c}.tif").astype(np.float32) for c in channels}
         if all(a.ndim == 3 for a in stacks.values()):
             slab = bg.slab_from_dapi(stacks[dapi_index])
-            empty = bg.empty_planes(stacks[dapi_index].shape[0], slab)
+            empty = bg.empty_planes(stacks[dapi_index].shape[0], slab, dapi=stacks[dapi_index])
             vols = {c: a[slab[0]:slab[1] + 1].mean(axis=0)[None] for c, a in stacks.items()}
             extra = {"stack_slab": slab, "stack_empty": empty, "stacks": stacks}
             return vols, "slab_mean", extra
     vols = {c: cp.as_volume(tifffile.imread(resolve_channel_path(out_dir, c, "2d", is_zstack))
                             .astype(np.float32)) for c in channels}
-    return vols, ("mip" if is_zstack else "single_plane"), extra
+    # A 2-D input file may be a projection exported by the microscope or one optical
+    # section; the file cannot tell which, so it is recorded as given.
+    return vols, ("mip" if is_zstack else "2d_input"), extra
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +208,7 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
     n_planes = np.where(zmin >= 0, zmax - zmin + 1, 0)
     n_z = float(np.median(n_planes[present])) if present.size else 0.0
     slab = bg.slab_from_masks(labels) if is3d else (0, 0)
-    empty = bg.empty_planes(nz, slab) if is3d else np.array([], int)
+    empty = bg.empty_planes(nz, slab, dapi=vols[dapi_index]) if is3d else np.array([], int)
 
     cs = s["compartments"]
     caps = {

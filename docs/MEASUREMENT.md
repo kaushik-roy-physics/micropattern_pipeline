@@ -134,8 +134,8 @@ value is `<comp>__ch<c>__mean − floor__ch<c>`. Worked example: a nucleus in pl
 1. `dark_frame` (optional): a path in `measurement.background.dark_frame`, an
    image taken with the shutter closed at the plate's exposure. Its median per
    channel is $o$.
-2. Empty planes: the 0.5th percentile of planes outside the tissue slab
-   (z-stacks with at least two such planes).
+2. Empty planes: the 0.5th percentile of the empty planes (defined below; at
+   least two needed).
 3. The 0.5th percentile of the whole image (the v2 fallback). Flagged as
    *upper bound* in confluent tissue, where every pixel may be inside cells.
 
@@ -146,9 +146,16 @@ value is `<comp>__ch<c>__mean − floor__ch<c>`. Worked example: a nucleus in pl
    `min_free_px` of them in the plane. On micropatterns: the band
    15–75 µm outside the colony (the v2 `local` method).
 2. **Empty planes outside the tissue**, for confluent stacks without cell-free
-   pixels: the median of planes more than two planes outside the slab. They
-   contain offset plus haze but no tissue. Stacks trimmed to the tissue before
-   segmentation (a 2-plane margin) usually have too few, and fall through to 3.
+   pixels: the median of the empty planes. They contain offset plus haze but no
+   tissue. A plane is empty only if it lies more than two planes outside the
+   nuclear slab **and** its DAPI spread (99th − 1st percentile) is at most 5 % of
+   the brightest plane's. The second condition matters: axial blur carries
+   tissue light several planes past the last nucleus. On the AW65 stacks
+   (trimmed to a 2-plane margin, 1 µm steps) every plane outside the nuclei
+   still had 8–35 % of the peak DAPI spread and b-catenin about 200 counts above
+   the offset, so none qualifies and the offset falls through to 3, which is
+   what the hand analysis used. On untrimmed E3 stacks, 26 planes qualify
+   (0.7–4 %).
 3. The camera offset $o$ alone (haze left in; the report says so).
 
 The regime (Section 5.2) decides which estimator is even eligible: in a field

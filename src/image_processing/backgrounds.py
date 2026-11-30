@@ -62,10 +62,30 @@ def slab_from_dapi(dapi: np.ndarray, frac: float = 0.15, margin: int = 2) -> tup
     return max(0, int(ok.min()) - margin), min(dapi.shape[0] - 1, int(ok.max()) + margin)
 
 
-def empty_planes(n_z: int, slab: tuple[int, int], gap: int = 2) -> np.ndarray:
-    """Planes more than *gap* planes outside the slab."""
+def empty_planes(n_z: int, slab: tuple[int, int], gap: int = 2, dapi: np.ndarray | None = None,
+                 max_rel_spread: float = 0.05) -> np.ndarray:
+    """Planes that hold no tissue: outside the slab by more than *gap* planes and,
+    when *dapi* is given, flat in the nuclear stain.
+
+    No nucleus in a plane is not enough: axial blur carries tissue light several
+    planes beyond the last nucleus. On a stack trimmed to a 2-plane margin
+    (AW65, 1 µm steps) the planes just outside the nuclei still had a DAPI
+    spread (99th − 1st percentile) of 8–35 % of the brightest plane's, and
+    b-catenin 200 counts above the offset. A plane counts as empty only when its
+    DAPI spread is at most *max_rel_spread* of the brightest plane's (truly empty
+    planes of an untrimmed E3 stack: 0.7–4 %). The 1st percentile, not the
+    median, is the low end, because in dense tissue the median itself can sit
+    on a nucleus.
+    """
     z = np.arange(n_z)
-    return z[(z < slab[0] - gap) | (z > slab[1] + gap)]
+    out = z[(z < slab[0] - gap) | (z > slab[1] + gap)]
+    if dapi is not None and out.size:
+        sub = dapi[:, ::4, ::4].reshape(n_z, -1).astype(np.float64)
+        spread = np.percentile(sub, 99, axis=1) - np.percentile(sub, 1, axis=1)
+        top = spread.max()
+        if top > 0:
+            out = out[spread[out] <= max_rel_spread * top]
+    return out
 
 
 # ---------------------------------------------------------------------------
