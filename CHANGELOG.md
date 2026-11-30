@@ -34,6 +34,10 @@ evidence are in `docs/MEASUREMENT.md`.
   the v2 values are kept as `nuc_bgsub_v2` / `nc_ratio_v2`, and the per-image
   `signaling` step skips images that carry a v3 measurement.
 
+### Fixed
+- `aggregate` crashed when the plate map's condition column was itself named
+  `condition` (the key was grouped twice).
+
 ### Added
 - Per-image measurement (Phase 1, in `extract`; schema 2): every compartment of
   every channel, offset and per-plane floor with their estimators, field regime,

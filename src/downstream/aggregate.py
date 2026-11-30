@@ -152,6 +152,7 @@ def well_table(fields: pd.DataFrame, cfg: dict) -> pd.DataFrame:
                         "well", "row", "col") if c in fields.columns]
     keys += [c for c in _component_columns(fields, cfg) if c in fields.columns]
     keys += [c for c in ("condition", "marker") if c in fields.columns]
+    keys = list(dict.fromkeys(keys))     # a plate-map column may itself be named `condition`
     grouped = fields.groupby(keys, observed=True, dropna=False)
     out = grouped.agg(
         n_fields=("field_id", "nunique"),
@@ -191,6 +192,7 @@ def condition_table(fields: pd.DataFrame, cfg: dict) -> pd.DataFrame:
             if c in fields.columns]
     keys += [c for c in _component_columns(fields, cfg) if c in fields.columns]
     keys += [c for c in ("condition", "marker") if c in fields.columns]
+    keys = list(dict.fromkeys(keys))     # a plate-map column may itself be named `condition`
     rows: list[dict] = []
     for key_vals, grp in fields.groupby(keys, observed=True, dropna=False):
         key_vals = key_vals if isinstance(key_vals, tuple) else (key_vals,)
