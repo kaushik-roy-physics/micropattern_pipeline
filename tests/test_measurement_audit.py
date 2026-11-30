@@ -228,3 +228,14 @@ def test_truncated_and_clipped_nuclei_get_no_v3_value(tmp_path):
     bg = data.intensities["bgsub"].to_numpy()
     assert np.isnan(bg[:30]).all() and np.isnan(bg[100:110]).all()
     assert np.isfinite(bg[30:100]).all()
+
+
+def test_debris_that_follows_condition_drops_no_field(tmp_path):
+    """Debris fraction rising with dose (bright nuclear stain) must not drop the top
+    dose; one field far above its own condition is dropped."""
+    data, f, s = _plate(np.random.default_rng(11))
+    dose = data.cells.groupby("field_id")["dose"].first()
+    f["debris_fraction"] = 0.03 + 0.03 * f["field_id"].map(dose).to_numpy()   # up to 12 %
+    f.loc[f["field_id"] == 2, "debris_fraction"] = 0.6                     # one bad dose-0 field
+    au, _ = _audit(tmp_path, data, f, s)
+    assert au.decisions["3d|PITX2"]["debris_fields_dropped"] == [2]

@@ -7,7 +7,59 @@ Each entry says when a change alters numbers in existing results.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
+**Major release: how each marker's number is defined has changed.** Results of
+an existing config change unless it sets `downstream.measurement.preset:
+legacy_v2`, which reproduces 1.0.1 exactly (checked table by table on real
+plates, `docs/MEASUREMENT.md` Section 13). The reasons, the rules and the
+evidence are in `docs/MEASUREMENT.md`.
+
+### Changed (alters numbers)
+- **Default readout is background-subtracted, audited per marker.** The new
+  `measurement` step (after `assemble`) decides for each marker and projection:
+  the stain class (nuclear, shuttling, nuclear pool, secreted, membrane), the
+  compartment (the erosion depth where the value plateaus; `corezt` for
+  β-catenin; the cytoplasmic ring for secreted ligands), whether bright spots are
+  removed (only when their density does not follow the condition), and whether
+  dividing by the nuclear stain helps (only when more than half of the DAPI
+  variation is shared with the marker, β > ½). Gates, fractions, profiles and
+  tests then use the audited value. `default_space` applies only under
+  `legacy_v2`; a `space:` written for a marker in `downstream.markers` still wins.
+- Nuclei touching the image border, and nuclei with more than 1 % of their
+  compartment voxels at the detector ceiling, get no v3 value
+  (`exclude_border`, `saturation_max_fraction`).
+- Signaling markers (SMADs, β-catenin): `nuc_bgsub` / `nc_ratio` now come from the
+  v3 measurement (per-plane floor, compartment means, own-channel cell bodies);
+  the v2 values are kept as `nuc_bgsub_v2` / `nc_ratio_v2`, and the per-image
+  `signaling` step skips images that carry a v3 measurement.
+
 ### Added
+- Per-image measurement (Phase 1, in `extract`; schema 2): every compartment of
+  every channel, offset and per-plane floor with their estimators, field regime,
+  cell-body masks, spot candidates, distance profiles, flat-field QC grids,
+  optional junction / cytosol split (`junction_channels`).
+- Plate audit outputs: `measurement_decisions.json`, `tables/measurement_audit.csv`,
+  `background.csv`, `measurement_regimes.csv`, `tissue_floor.csv`,
+  `sensitivity_summary.csv` and `sensitivity_<marker>.csv` (headline numbers under
+  every alternative definition, flagged when a conclusion changes),
+  `flatfield_qc.csv` with `flatfield_map_<projection>.npz` (usable as
+  `measurement.flatfield_map`), `cross_channel.csv`, `covariate_slopes.csv`,
+  `ring_edges.csv`, `blank_fields.csv`, `figures/measurement/`.
+- Report section *Measurement decisions and their consequences*, first in
+  `report.html`.
+- Decisions frozen in `measurement_frozen.yaml` beside `config.yaml` after the
+  first run; reused on reruns, with a warning when a fresh audit disagrees.
+- Plate-map keys `secondary_only: true` and `unstained: true` (optional sources of
+  the tissue floor).
+- Micropatterns: the tissue floor *t* is taken from the negative colonies of the same plate row (`negative_match: row`, template default) and per 25 µm of distance from the colony edge; the flat-field QC uses the cell-free surface only; `body_channel` lets one stain (SMAD2) define the cytoplasm of every marker.
+- GUI: *How markers are read* (audited v3 / as in v1.0.1), a stain-class column
+  and the v3 spaces in the marker table, the frozen decisions, and the audit
+  settings under *Images & segmentation*.
+- Tests: the audit rules on constructed data with known answers; end to end in
+  both presets.
+
+### Added earlier in this cycle
 - **Measurement v3, Phase 1** (`docs/MEASUREMENT.md`). The `extract` step now also
   measures every nucleus in every compartment of every channel (whole, rim, eroded
   cores, corezt, ring, territory, cell-body-restricted ring and territory, cap),

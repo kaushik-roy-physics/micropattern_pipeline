@@ -1,15 +1,16 @@
 # Measurement model (analysis_pipeline_v2 3.0 / micropattern_pipeline 2.0)
 
-> **Status (2026-11-29).** Design accepted; the numeric thresholds are accepted
-> as written, and the sparse / confluent cut-offs (Section 5.2) are provisional
-> until checked on real plates. Implementation proceeds in phases:
+> **Status (2026-11-30).** Implemented in analysis_pipeline_v2 3.0.0 and
+> micropattern_pipeline 2.0.0. The sparse / confluent cut-offs (Section 5.2) were
+> checked on four real plates (Section 13).
 >
-> | Phase | Content | Status |
+> | Phase | Content | Where |
 > |:--|:--|:--|
-> | 1 | per-image measurement: compartments, geometry, offset and floor, regime, body masks, spot candidates, slab-mean projection, optional flat field (Sections 3, 4, 5.1–5.2, 7, 9; files in Section 12) | **implemented** |
-> | 2 | plate-level audit: tissue floor from negatives, spot rule, DAPI rule, erosion plateau, flat-field QC, decision log (Sections 4 tissue floor, 5.3, 5.4 QC, 8, 10) | planned |
-> | 3 | readouts, spaces, gates, sensitivity tables, report section (Sections 6, 8, 10) | planned |
-> | 4 | optional modules: ring calibration, junction split, covariates, granules | planned |
+> | 1 | per-image measurement: compartments, geometry, offset and floor, regime, body masks, spot candidates, slab-mean projection, optional flat field, distance profiles, flat-field QC grid (Sections 3, 4, 5.1–5.2, 7, 9) | `image_processing/measurement.py`, inside `extract` |
+> | 2 | plate-level audit: stain class, erosion plateau, tissue floor from negatives, spot rule, nuclear-stain rule, flat-field QC, regimes, backgrounds, cross-channel components, decision log and freezing (Sections 4, 5, 8, 10) | `downstream/measurement.py`, the `measurement` step |
+> | 3 | resolution into space columns, sensitivity tables, report section, `legacy_v2` preset (Sections 6, 8, 10, 12) | same |
+> | 4 | ring edges from distance profiles (ring calibration with a membrane stain), junction / cytosol split, covariate slopes, spots per cell (Sections 3, 8.2, 8.3) | both |
+> | 5 | this document, the tutorial and reference pages, GUIs, regression suite (Section 13) | docs, `gui/` |
 >
 > The survey that motivates the design is
 > `KR/TODO_intensity_standardization_strategy.md`. This file is shared verbatim by
@@ -103,16 +104,23 @@ the territory volume.
 (MAD × 1.4826, floored at one camera count so a noise-free reference cannot
 put the threshold on the floor itself). The reference pixels are the cell-free
 pixels of each plane where the regime allows, otherwise the dimmest 2 % of the
-slab. Phase 1 builds one mask per marker channel (`body_channels: auto`), giving
-`ringbody<c>` and `territorybody<c>` for each; the Phase 2 audit then picks the
-body channel of the plate (highest body-vs-free contrast, lowest ridge fraction;
-SMAD2 or SMAD2/3 when present), or you name it with
-`downstream.measurement.markers`. In confluent tissue the mask keeps essentially the
-whole ring, which is the correct answer there.
+slab. The extract step builds one mask per marker channel (`body_channels: auto`),
+giving `ringbody<c>` and `territorybody<c>` for each, so that the choice of mask
+never requires re-reading an image. At assembly each marker's `ringbody` is the
+ring inside **its own** body mask (a SMAD stain fills its own cell), unless
+`downstream.measurement.body_channel` names another marker, whose mask is then used
+for every marker (on the 20261105 micropatterns, SMAD2 defines the cytoplasm of
+the NODAL readout, as in the hand analysis). In confluent tissue the mask keeps
+essentially the whole ring, which is the correct answer there.
 
 **Junction mask.** Sato ridge filter at scales 1 and 2 px on the membranous
-channel, one Otsu threshold per stack over cell-body voxels. Computed only when a
-channel is classified `membrane` or `nuclear_pool` (Section 6).
+channel, plane by plane, then one Otsu threshold over the ring-in-body voxels of
+the whole stack. Computed for the channels listed in
+`measurement.junction_channels` (for example `[1]` for b-catenin or N-CAD): the
+panel is not known at extract time, so this is a declared choice, not an inferred
+one. The ridge fraction and the ridge / off-ridge ratio are written per field;
+a ridge fraction above 0.1 with a ratio above 1.5 is what a membranous stain
+looks like.
 
 ## 4. Background estimators
 
@@ -175,18 +183,26 @@ the plate map, using the keys that already define gates:
 | unstained well (optional) | `unstained: true` | measures autofluorescence alone |
 
 $t$ is the median of the marker's compartment value (after $o+h$ subtraction) in
-those cells: one number per marker × plate × stain set × projection, or, for
-spatial assays, one value per distance bin (micropatterns: per distance from the
-colony edge, in the same plate row when `negative_match: row` is set). It
-defines the `above_neg` space (Section 8). When no negative exists for a marker,
-$t$ stays in the value and every caption of that marker says so.
+those cells: one number per marker × projection × stain set × plate
+(`negative_match: plate`, the default), × plate row (`row`), or pooled over
+plates (`stain_set`). A key needs at least 20 negative cells; with fewer, the
+value pooled over plates and stain sets of that projection is used and the table
+says so. For spatial assays (cells carry a distance from the colony edge) $t$ is
+taken per bin of `distance_bin_um` (25 µm) wherever a bin holds at least 50
+negative cells: the E6 rim of a micropattern is not its center. Sources are tried
+in order: the marker's own negative control, then `secondary_only` wells, then
+`unstained` wells. $t$ defines the `above_neg` space (Section 8). When no
+negative exists for a marker, $t$ stays in the value and `tissue_floor.csv` and
+the decision table say so.
 
 **Cell-filling nonspecific components.** In negative cells, the audit regresses
-each channel on every other cell-filling channel. A slope above noise (the 640
-channel followed SMAD2-568 with $k \approx 0.085$ on AW65, and SMAD2/3-488 on
-ESI017) is reported as a nonspecific component. A corrected version
-($M - kC$) is produced as a **sensitivity check only**, never as the primary
-readout.
+each channel's ring value on every other channel's ring value. A correlated
+component ($r > 0.3$, $k > 0$; the 640 channel followed SMAD2-568 with
+$k \approx 0.085$ on AW65, and SMAD2/3-488 on ESI017) is listed in
+`cross_channel.csv`, and the corrected value $M - kC$ appears as one row of the
+sensitivity table. It is **never** the primary readout: in a negative cell the
+two channels can share a component for reasons (thickness, antibody access) that
+also hold in positive cells, or not.
 
 ## 5. Artifacts and regimes
 
@@ -194,14 +210,14 @@ readout.
 
 | Class | Detection | Action |
 |:--|:--|:--|
-| saturated voxels | value ≥ detector ceiling (v2) | nucleus excluded from that channel when > 1 % of its compartment voxels clip |
-| blank channel | field median within `blank_margin` (50 a.u.) of $o$ | field × channel excluded |
+| saturated voxels | value ≥ detector ceiling (v2) | nucleus gets no v3 value for that channel when > 1 % (`saturation_max_fraction`) of its nucleus (nuclear compartments) or ring (ring compartments) voxels clip |
+| blank channel | field median of the whole-nucleus mean within `blank_margin` (50 a.u.) of the floor | **flagged** in `blank_fields.csv`, not excluded: a field of a true negative looks exactly the same, and dropping it would bias every comparison against the negative. The table says whether the field is a declared negative |
 | flooded MIP | nuclear signal / background < 1.05 (v2) | field flagged |
 | small bright spots | white top-hat (radius `spot_radius_um`), value > $k$ robust SD above the tissue median, volume ≤ `spot_max_um3` | **conditional removal**, Section 5.3 |
-| debris, fibers, bubbles | connected bright objects > `spot_max_um3`, crossing several territories or lying in cell-free area | masked; field dropped if > `debris_max_fraction` of tissue |
+| debris, fibers, bubbles | connected bright top-hat objects > `spot_max_um3` | field × marker left out only if debris covers > `debris_max_fraction` of tissue **and** the field is an outlier (robust z > 3.5) among fields of its own condition. A fixed cut alone would be condition-dependent: a bright nuclear stain forms large top-hat objects (SMAD2/3 at 1 ng/mL Activin: 11 % of tissue against 5 % in the negative, Section 13), and the cut would drop the top dose |
 | illumination | flat field, Section 5.4 | QC map always; correction only when Section 5.4 says so |
 | mitotic / apoptotic nuclei | DAPI per voxel > 3 robust SD above the field and volume < field median / 2 | excluded from the DAPI audit and from `dapi_cell`; flagged elsewhere |
-| truncated nuclei | mask touches the image border | excluded from per-cell readouts |
+| truncated nuclei | mask touches the image border | no v3 value (`exclude_border: true`); the legacy columns keep them, as v2 did |
 
 ### 5.2 Regime: sparse, confluent, colony
 
@@ -231,6 +247,21 @@ should not. The rule decides from the data:
    from every compartment of that channel. Otherwise they are kept, `spots per
    cell` becomes a readout of its own, and the spot-free value is reported as a
    sensitivity check.
+
+How it is computed. The extract step stores every candidate above
+`spot_k_min` (5 robust SD of the tissue top-hat) with its peak score and its voxel
+count and intensity sum inside every (compartment, nucleus). A threshold $k$
+then selects the candidates whose **peak** clears it, each with its full extent
+at `spot_k_min`, so the flagged fraction at $k$ is
+$\sum_{\text{peak} \ge k} n_\text{vox} / N_\text{tissue vox}$ over the negative
+fields (tissue = nuclei plus territories). The grid is 5 to 60 in steps of 0.5.
+Density per field is the number of such spots owned by a nucleus (the spot's peak
+lies in its nucleus or territory) per nucleus; the test is a permutation test of
+the between-condition variance of field densities. Removal is exact: a
+compartment mean $\bar x$ over $n$ voxels with spots of $n_s$ voxels summing to
+$S$ becomes $(n\bar x - S)/(n - n_s)$, which equals the mean recomputed from the
+pixels with the spots cut out. `spots: keep | remove` per marker overrides the
+rule.
 
 ### 5.4 Flat field
 
@@ -288,6 +319,18 @@ smooth map, by path) whenever gates or positive fractions are reported, with the
 uncorrected values always reported alongside; leave it off when only levels and
 contrasts are reported. The default mode stays `qc`; the config opts in.
 
+**How the plate estimate is made.** The extract step writes a 32 × 32 grid per
+field and channel (`measurement_ffqc.npz`): the block means of the floor-subtracted
+slab projection divided by their median (`all`), and the block medians of the
+cell-free surface divided by theirs (`free`). The `measurement` step takes the
+per-block median over all fields of a projection, fits a 4th-order 2-D polynomial,
+and reports corner / center, CV, the split-half correlation (even vs odd fields),
+the mean $F$ at the cell positions of each field tested against condition, and
+the CV of $F$ at cell positions (the added log spread). Micropattern runs (cells
+carry `in_colony`) use the `free` grids only. It writes `flatfield_estimate.npz`
+(fit and raw median per projection) and `flatfield_map_<projection>.npz`, with
+`ch<c>` keys, which can be passed directly as `measurement.flatfield_map`.
+
 **Modes.** `flatfield: qc` (default) estimates and maps $F$, reports its range,
 CV, corner/center ratio, split-half agreement, the condition test (ii) and the
 predicted added spread, and applies nothing. `apply` corrects before measurement,
@@ -298,12 +341,15 @@ fails. `none` skips it. A path uses a supplied map.
 ## 6. Stain classes and readouts
 
 Every marker belongs to one class. The class picks the primary readout and the
-compartments it uses. Classes come from the catalog (an extension of
-`downstream/signaling/catalog.py`, same spelling guardrails), from
-`markers.<m>.class` in the config, or, for an unknown marker, from the data
-(nuclear vs ring enrichment above $t$ in the brightest decile of cells, ridge
-fraction, spot content). A data-derived class is always printed and written into
-the decision log.
+compartments it uses. The class is taken, in order, from
+`downstream.measurement.markers.<m>.class`, a frozen decision, the signaling
+catalog (`nc` readout → `shuttling`, `nuclear` readout → `nuclear_pool`), the class
+catalog in `downstream/measurement.py` (same spelling guardrails: NODAL, cNODAL,
+LEFTY, LEFTY1/2, cLEFTY1/2, CER1, … → `secreted`; N-CAD, CDH2, E-CAD, ZO-1, … →
+`membrane`), and finally from the data: in the brightest decile of cells by core,
+a ring value above the core value (both floor-subtracted) means `secreted`,
+otherwise `nuclear`. A data-derived class is written into the decision table with
+the ratio that decided it.
 
 | Class | Catalog examples | Primary readout | Also reported | Gate |
 |:--|:--|:--|:--|:--|
@@ -358,6 +404,17 @@ leakage plateau needed `corezt` at 1 µm steps (wnt_bcat_lm).
 
 Ratios (N:C) and secreted / membrane readouts are never divided by DAPI.
 
+**How the spaces reach the analysis.** The `measurement` step writes the spaces of
+each marker's primary compartment as columns of `intensities.parquet` (`bgsub`,
+`above_neg`, `dapi_field`, `dapi_cell`, `nc`, and `v3`, the audited value of each
+row) and writes `measurement_resolved.json`. `Data.space_for` reads that file:
+every later step (gates, aggregation, figures, tests) reads the chosen column and
+needs no knowledge of v3. For signaling markers the v3 values refill `nuc_bgsub`
+and `nc_ratio` (the v2 values move to `nuc_bgsub_v2`, `nc_ratio_v2`), so the
+signaling reference and its units are unchanged, and the per-image `signaling`
+step skips images that carry a v3 measurement. A space named for a marker in
+`downstream.markers.<m>.space` wins over the audit, as before.
+
 ### 8.1 The audit rule for DAPI correction
 
 Write $M_i = k_i m_i$, $D_i = k_i d_i$ with $k_i$ a factor shared by both
@@ -369,8 +426,10 @@ Division helps only when more than half of the DAPI variation is shared with the
 marker. The audit computes, on `bgsub` values:
 
 - $\beta_w$: pooled within-field slope, in two reference populations where the
-  true level is roughly constant (the negative control, and the condition with
-  the lowest cell-to-cell CV among positives, e.g. a saturating dose);
+  true level is roughly constant: the negative control, and, among conditions
+  with at least `min_cells` cells of which ≥ 90 % are above the floor, the one with
+  the lowest robust SD of $\ln M$ (in practice a saturating dose). Only cells
+  with $M > 0$ and $D > 0$ enter the logarithms;
 - $\beta_f$: slope of field medians, after removing each condition's mean;
 - a permutation test of field-median DAPI on condition.
 
@@ -390,11 +449,28 @@ dividing.
 | Choice | Diagnostic | Rule |
 |:--|:--|:--|
 | core erosion depth | per-condition median of `core_e` / `core_mid` as $e$ grows | smallest $e$ after which the next step changes the value by < 3 % |
-| ring inner edge | ring mean as a function of inner distance | end of the blur shoulder (default 1.3 µm) |
-| ring outer edge | with a `membrane` channel: whole-cell Cellpose on it + DAPI, IoU and ring/cytoplasm sweep (the E3 N-CAD calibration) | IoU maximum; else the 3.9 µm default |
-| body channel | body-vs-free contrast, ridge fraction | highest contrast, ridge fraction < 0.1 |
-| membranous channel | ridge fraction of body voxels, ridge / off-ridge ratio | > 0.1 and > 1.5 |
+| ring inner edge | field distance profile of the marker (mean in 1-px bands from the nuclear edge, floor-subtracted, median over fields) | first distance outside the edge where the profile's slope has fallen below 10 % of its slope at the edge (`ring_edges.csv`); reported against the configured 1.3 µm |
+| ring outer edge | with a `membrane` channel: the peak of its distance profile outside the nucleus, which is where the membranes between neighbors sit | reported as `peak_outside_um`; a recommendation for `ring_outer_um` (changing it re-measures, no re-segmentation) |
+| body channel | ring-in-body voxel count vs ring voxel count per marker | own channel unless `body_channel` names one |
+| membranous channel | ridge fraction of body voxels, ridge / off-ridge ratio | > 0.1 and > 1.5 (`junction_channels`) |
 | spots | Section 5.3 | Section 5.3 |
+
+The ring-edge rules use the field profiles rather than a whole-cell segmentation:
+the E3 N-CAD calibration found the cell boundary at the N-CAD ridge, and the ridge
+is the peak of the N-CAD profile, which every plate with a membrane stain now
+measures for free.
+
+### 8.3 Covariates (diagnostic)
+
+Within a field every cell received the same treatment, so the within-field
+regression of a readout on height in the slab, log nuclear volume, the number of
+neighbors within 15 µm and the stacked fraction cannot absorb a treatment effect.
+The audit fits it (each covariate centered per field, pooled least squares) and
+reports the slopes per marker in `covariate_slopes.csv`, both raw and in SD of the
+value per SD of the covariate. The adjusted value is a row of the sensitivity
+table, never the primary readout: on X8, crowding varied with condition, and a
+within-field slope says nothing about whether the between-condition crowding
+difference is cause or consequence.
 
 ## 9. 2-D data
 
@@ -418,14 +494,26 @@ linearity. Hence:
 
 ## 10. The decision log and freezing
 
-The `measurement_audit` step writes `analysis/measurement_decisions.json`: one
-entry per decision (plate × stain set × projection × marker), with the
-diagnostic values, the rule applied, the result, and the alternatives' effect on
-the headline numbers. On the first run the decisions are **applied** and copied
-into the experiment's `config.yaml` under `measurement.frozen` (comment-preserving
-save, as the GUI does). On later runs a frozen value is used as is; the audit
-still runs and warns when its fresh answer differs. Any explicit value you write
-in `measurement:` wins over both.
+The `measurement` step writes `<analysis>/measurement_decisions.json`: one entry
+per decision unit (projection × marker), with the diagnostic values, the rule
+applied, the result and the source of the result, and `tables/measurement_audit.csv`,
+the same as a flat table. On the first run the decisions are **applied** and the
+ones that are choices (class, compartment, space, spot policy and threshold) are
+frozen in **`measurement_frozen.yaml` beside `config.yaml`**, keyed
+`<projection>|<marker>`. On later runs a frozen value is used as is; the audit
+still runs and logs a warning when its fresh answer differs. Measurements (the
+floor, $t$, the slopes) are never frozen: they are recomputed from the data each
+time. Precedence: an explicit value in `downstream.measurement.markers` (or
+`downstream.markers.<m>.space`) wins over the frozen file, which wins over the
+fresh audit. Edit a value in the file to override it; delete an entry, or the
+file, to let the audit decide again.
+
+Why a file beside the config rather than inside it: `config.yaml` is written by
+people (and by the GUI, which keeps its comments); a pipeline that rewrote it
+after every run would race with the person editing it and could not preserve the
+comments it did not write. The frozen file is read by the `measurement` step, shown in the
+GUI (*Analysis settings → Markers → Measurement decisions frozen by earlier runs*),
+and belongs in version control next to it.
 
 Every report gets a section *Measurement decisions and their consequences*: the
 decision table, the audit figures, and per marker a sensitivity table of the
@@ -456,6 +544,7 @@ defaults:
       cap_planes: 2
     body_channels: auto            # auto = every marker channel | [indices] | []
     body_k: 3.0
+    junction_channels: []          # channels split into ringjunc / ringcyto
     background:
       dark_frame: null
       free_distance_um: 15.0
@@ -471,31 +560,46 @@ defaults:
 ```
 
 Settings that decide how markers are read live in `downstream.measurement`
-(planned, Phases 2–3):
+(implemented; every key is in `templates/config.yaml` and in the GUI under
+*Analysis settings → Images & segmentation → measurement audit*, with the preset
+and the per-marker class on the *Markers* table):
 
 ```yaml
 downstream:
   measurement:
-    preset: v3                     # v3 | legacy_v2 (reproduces 2.0.1 / 1.0.1 exactly)
-    flatfield_vignetting_min: 0.85 # corner/center below this → audit recommends apply
-    negative_match: plate          # plate | row | stain_set   (which negatives define t)
-    blank_margin: 50
+    preset: v3                     # v3 | legacy_v2 (reads exactly what 2.0.1 / 1.0.1 read)
+    negative_match: plate          # plate | row | stain_set (micropattern template: row)
+    distance_bin_um: 25.0          # spatial assays: t per distance bin
     spot_negative_rate: 0.001
-    spot_default_k: 8
+    spot_default_k: 8.0
+    spot_fold_max: 1.5
     debris_max_fraction: 0.05
+    saturation_max_fraction: 0.01
+    exclude_border: true
+    blank_margin: 50
+    body_channel: null             # a marker name, e.g. SMAD2
+    flatfield_vignetting_min: 0.85
     audit:
       enabled: true
       dapi_slope_threshold: 0.5
       plateau_tolerance: 0.03
-      covariates: false
+      covariates: true
+      min_cells: 100
+      n_perm: 2000
+      alpha: 0.05
+      seed: 0
     markers: {}                    # e.g. {PITX2: {space: bgsub, compartment: core1.3}, cNODAL: {class: secreted, spots: keep}}
-    frozen: {}                     # written by the first run; edit or delete an entry to re-decide it
+    frozen: {}                     # normally empty: frozen decisions live in measurement_frozen.yaml
 ```
 
-Plate-map additions (all optional, Phase 2): `secondary_only: true`,
-`unstained: true`, and `membrane_stain` as a marker class. Existing `class`,
-`control_for` and `positive_for` define the negative populations for $t$ and for
-gates, as they already do for gates in v2.
+`default_space` (`dapi_norm | raw`) now matters only under `legacy_v2`, and for a
+marker the audit could not measure (an extraction without v3 files), which falls
+back to v2 with a warning.
+
+Plate-map additions (all optional): `secondary_only: true` and `unstained: true`
+on a well make it a source of $t$ when a marker has no negative control. Existing
+`class`, `control_for` and `positive_for` define the negative populations for $t$
+and for gates, as they already did for gates in v2.
 
 ## 12. Outputs
 
@@ -512,15 +616,26 @@ Wide rather than long: one row per nucleus keeps a 3-D field (≈ 3,000 nuclei �
 about 20 compartments × 4 channels) at a few MB, and assembling a plate is a
 concatenation.
 
-**Per plate (Phases 2–3, planned)**:
+**Per plate** (in the analysis folder; written by `assemble` and `measurement`):
 
 | File | Content |
 |:--|:--|
-| `analysis/tables/background.csv` | offsets and floors of every image, plate-wide |
-| `analysis/measurement_decisions.json` | Section 10 |
-| `analysis/tables/sensitivity_<marker>.csv` | headline numbers under each alternative |
-| `analysis/figures/measurement/` | leakage plateau, DAPI audit, spot test, regime map, flat field, ring calibration |
-| `intensities.parquet` | columns `<marker>__<readout>__<space>` (e.g. `PITX2__core1.3__bgsub`); legacy `raw` / `dapi_norm` kept |
+| `cells.parquet` (added columns) | geometry (`n_planes`, `volume_um3`, `diameter_um`, `stacked_fraction`, `height_um`, `nn_distance_um`, `n_neighbors_15um`, `touches_border`), field `regime` and `free_fraction`, voxel counts `n_<comp>`, nuclear stain `dapi_m_<comp>` and `dapi_floor` |
+| `intensities.parquet` (added columns) | `floor`, `m_<comp>` (raw compartment means), marker-specific counts, `sat_nuc`, `sat_ring`, `body_channel`; after the audit `bgsub`, `above_neg`, `dapi_field`, `dapi_cell`, `nc`, `v3`, `t_floor`, `spots_per_cell`, `content`, `v3_compartment` |
+| `measurement_fields.parquet` | one row per field × channel: offset and floor with their estimators, regime, N_z, capabilities, spot statistics, tissue voxels, debris, ridge fraction, distance profile |
+| `measurement_spots.parquet`, `measurement_spot_contrib.parquet` | every spot candidate of the plate, keyed to `cell_uid` |
+| `measurement_decisions.json`, `measurement_resolved.json` | Section 10; what `Data.space_for` reads |
+| `<experiment>/measurement_frozen.yaml` | Section 10 |
+| `tables/measurement_audit.csv` | the decision table: class, compartment, space, spots, k, $t$ source, and where each came from |
+| `tables/background.csv`, `measurement_regimes.csv` | offsets, floors and regimes of every field |
+| `tables/tissue_floor.csv`, `cross_channel.csv`, `covariate_slopes.csv`, `ring_edges.csv`, `blank_fields.csv`, `flatfield_qc.csv` | the evidence behind each decision |
+| `tables/sensitivity_summary.csv`, `sensitivity_<marker>.csv` | headline numbers under each alternative: top and bottom condition, contrast, contrast / IQR, rank correlation with the primary, positive fraction at the negative P99 in that alternative, EC50 when a numeric dose column has ≥ 4 levels, and a flag when the condition order changes (ρ < 0.8), the direction reverses or the EC50 moves more than twofold |
+| `flatfield_estimate.npz`, `flatfield_map_<projection>.npz` | Section 5.4 |
+| `figures/measurement/` | regimes, backgrounds, distance profiles, flat field, and per marker the erosion plateau, the nuclear-stain rule, the spot rule and the sensitivity plot |
+
+The report opens with a section *Measurement decisions and their consequences*:
+the decision table, a warning when any alternative changes a conclusion, the
+sensitivity table and the evidence tables.
 
 ## 13. Acceptance: the regression suite
 

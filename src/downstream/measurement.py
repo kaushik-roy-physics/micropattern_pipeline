@@ -741,6 +741,31 @@ class Audit:
         cnt = sp.groupby("cell_uid").size()
         return cnt.reindex(block["cell_uid"].to_numpy()).fillna(0).to_numpy(float)
 
+    def debris_fields(self, marker: str, uid) -> set:
+        """Fields left out for debris: above ``debris_max_fraction`` AND an outlier
+        (robust z > 3.5) among fields of the same condition.
+
+        A fixed cut alone is condition-dependent: a bright nuclear stain forms large
+        top-hat objects that the extract step counts as debris (SMAD2/3 at 1 ng/mL
+        Activin: 11 % of tissue, against 5 % in the negative), so the cut would drop
+        the top dose. Debris is an accident of one field, so it is judged against the
+        field's own condition, like any field QC."""
+        if not len(self.fields) or "debris_fraction" not in self.fields:
+            return set()
+        ff = self.fields[self.fields["marker"].astype(str) == marker][["field_id", "debris_fraction"]]
+        fids = np.unique(self.cell_col("field_id", uid))
+        ff = ff[ff["field_id"].isin(fids)].drop_duplicates("field_id").set_index("field_id")
+        if not len(ff):
+            return set()
+        fcond = pd.Series(self.cond[uid]).groupby(self.cell_col("field_id", uid)).first()
+        x = ff["debris_fraction"].astype(float)
+        g = fcond.reindex(x.index).to_numpy()
+        med = x.groupby(g).transform("median")
+        mad = x.groupby(g).transform(lambda v: robust_sd(v) if len(v) > 2 else np.nan)
+        z = (x - med) / np.maximum(mad.fillna(0.005), 0.005)    # SD floored at 0.5 % of tissue
+        bad = (x > float(self.s["debris_max_fraction"])) & (z > 3.5)
+        return set(int(f) for f in x.index[bad.fillna(False).to_numpy()])
+
     # nuclear stain ------------------------------------------------------------
 
     def dapi_rule(self, block: pd.DataFrame, value: np.ndarray, comp: str, neg: np.ndarray,
@@ -1062,11 +1087,7 @@ class Audit:
             floor = block["floor"].to_numpy(float)
             value = mean - floor
             # debris: field × marker dropped when debris covers too much tissue
-            drop_f = set()
-            if len(self.fields) and "debris_fraction" in self.fields:
-                ff = self.fields[(self.fields["marker"].astype(str) == marker)]
-                drop_f = set(ff.loc[ff["debris_fraction"].astype(float) >
-                                    float(self.s["debris_max_fraction"]), "field_id"])
+            drop_f = self.debris_fields(marker, uid)
             if drop_f:
                 value[np.isin(self.cell_col("field_id", uid), list(drop_f))] = np.nan
             # truncated nuclei and nuclei clipped at the detector ceiling (Section 5.1)
