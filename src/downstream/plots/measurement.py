@@ -87,10 +87,10 @@ def regimes(au, ctx):
                 histtype="step", lw=1.6, color=style.color(i), ls=["-", "--", ":"][i % 3],
                 label=f"{proj} ({len(part)} fields)")
     ax.set_xscale("log")
-    for v, lab in ((cf, "confluent <"), (sp, "sparse ≥")):
+    for v, lab, ha in ((cf, "confluent < ", "right"), (sp, " sparse ≥ ", "left")):
         ax.axvline(v, color=OI["vermillion"], ls="--", lw=1)
-        ax.text(v, ax.get_ylim()[1] * 0.95, f" {lab} {v:g}", color=OI["vermillion"],
-                va="top", fontsize=8)
+        ax.text(v, ax.get_ylim()[1] * 0.95, f"{lab}{v:g} ", color=OI["vermillion"],
+                va="top", ha=ha, fontsize=8)
     counts = f["regime"].value_counts().to_dict()
     ax.set_title("Field regime: fraction of tissue-slab pixels > 10 µm from any nucleus\n"
                  + ", ".join(f"{k} {v}" for k, v in counts.items()), fontsize=9)
@@ -283,7 +283,8 @@ def sensitivity(au, ctx) -> list:
         order = pd.Series(meds[prim["alternative"].iloc[0]]).sort_values().index.tolist()
         alts = list(meds)
         fig, ax = plt.subplots(figsize=(7.2, 0.32 * len(alts) + 1.6))
-        for j, c in enumerate(order[-8:]):
+        pick = sorted(set(np.linspace(0, len(order) - 1, min(8, len(order))).round().astype(int)))
+        for j, c in enumerate([order[k] for k in pick]):   # spread over the primary's ranking
             xs = []
             for a in alts:
                 s = pd.Series(meds[a])
