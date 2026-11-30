@@ -1308,7 +1308,16 @@ class Audit:
             cm = fm.groupby("c")["v"].median()
             return f, fm, cm
 
-        _, _, cm_primary = summarize(primary)
+        f_p, fm_p, cm_primary = summarize(primary)
+        # noise floor of the condition order: the primary against itself, even vs odd fields
+        rho_noise = np.nan
+        if len(fm_p) >= 6:
+            fm_p = fm_p.assign(k=fm_p.groupby("c").cumcount() % 2)
+            ce = fm_p[fm_p["k"] == 0].groupby("c")["v"].median()
+            co = fm_p[fm_p["k"] == 1].groupby("c")["v"].median()
+            both = ce.index.intersection(co.index)
+            if len(both) >= 3:
+                rho_noise = float(ce[both].rank().corr(co[both].rank()))
         for name, v in alts.items():
             if v is None:
                 continue
@@ -1343,6 +1352,7 @@ class Audit:
                 "contrast_top_minus_bottom": float(cm.max() - cm.min()),
                 "contrast_over_iqr": float((cm.max() - cm.min()) / spread) if spread > 0 else np.nan,
                 "rank_rho_vs_primary": rho,
+                "rank_rho_primary_split_half": rho_noise,
                 "gate_negative_p99": gate,
                 "pos_frac_top": float(pos.get(top, np.nan)) if len(pos) else np.nan,
                 "pos_frac_bottom": float(pos.get(bot, np.nan)) if len(pos) else np.nan,
@@ -1359,8 +1369,12 @@ class Audit:
                 if r["top_condition"] != prim["top_condition"] and \
                         r["bottom_condition"] == prim["top_condition"]:
                     fl.append("direction reversed")
-                if np.isfinite(r["rank_rho_vs_primary"]) and r["rank_rho_vs_primary"] < 0.8:
-                    fl.append(f"condition order changes (ρ {r['rank_rho_vs_primary']:.2f})")
+                # the order differs more than the primary differs from itself (split halves)
+                floor_ = (r["rank_rho_primary_split_half"] - 0.2
+                          if np.isfinite(r["rank_rho_primary_split_half"]) else 0.6)
+                if np.isfinite(r["rank_rho_vs_primary"]) and r["rank_rho_vs_primary"] < min(0.8, floor_):
+                    fl.append(f"condition order changes (ρ {r['rank_rho_vs_primary']:.2f}, "
+                              f"split-half noise ρ {r['rank_rho_primary_split_half']:.2f})")
                 if np.isfinite(r["ec50"]) and np.isfinite(prim["ec50"]) and prim["ec50"] > 0 and \
                         not (0.5 < r["ec50"] / prim["ec50"] < 2):
                     fl.append(f"EC50 {r['ec50'] / prim['ec50']:.2f}× primary")
