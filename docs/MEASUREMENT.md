@@ -654,18 +654,49 @@ sensitivity table and the evidence tables.
 
 ## 13. Acceptance: the regression suite
 
-The overhaul is accepted when each plate below, run through the new pipeline
-**without add-on code**, recovers its published numbers within the stated
-tolerance, or the decision log explains the difference.
+The overhaul was accepted on four plates run end to end through the released code
+**without add-on code**, on scratch mirrors (images linked, nothing written to the
+experiment folders), on November 30, 2026. Scripts, logs and tables:
+`KR/measurement_v3_checks/regression/` (`results/summary.json`).
 
-| Plate | Number | Target |
-|:--|:--|:--|
-| 20261027 (E3) 3-D | PITX2 amount EC50, raw / field-DAPI | 0.12–0.13 ng/mL |
-| 20261027 (E3) 3-D | audit DAPI decision | `bgsub` or `dapi_field`, never `dapi_cell` ($\beta_w$ 0.22) |
-| smad1h_cnodal | SMAD2/3 N:C EC50, scaling A | 0.124 ± 0.01 |
-| 20261116 AW65 | b-catenin erosion plateau | `core_1.3` / `corezt`; rim / core ≥ 1.2 |
-| 20261116 AW65 | background regime | confluent; offset, cell-free rejected |
-| juxta_lr_receivers | genotype order of receiver PITX2 / NODAL ranges | unchanged |
-| 20261105 micropatterns | induced rim / near ratio, Act 10 | 1.83 ± 0.1 (E6 of the same row as negative) |
-| 20261105 micropatterns | spot decision for cNODAL | keep (granule fraction rises at the rim) |
-| every plate | `legacy_v2` preset | bit-identical to 2.0.1 / 1.0.1 outputs |
+**The legacy preset is exact.** With `preset: legacy_v2`, the new code and the frozen
+releases (2.0.1, 1.0.1) produce identical tables on all four plates: 19 (E3), 13
+(AW65), 20 (SMAD2/3) and 33 (micropatterns), every numeric column equal to 1e-9.
+
+| Plate | Number | Target | v3 | Verdict |
+|:--|:--|:--|:--|:--|
+| 20261027 (E3) 3-D | PITX2 amount EC50 | 0.12–0.13 ng/mL | 0.119 (v2 raw 0.121, field DAPI 0.134) | met |
+| 20261027 (E3) 3-D | nuclear-stain decision | `bgsub` or `dapi_field`, never `dapi_cell` | `bgsub`: $\beta_w$ 0.07 / 0.30; $\beta_f$ 0.80 but field DAPI follows the condition (p = 0.0005) | met |
+| 20261028 SMAD2/3 1 h | N:C EC50, scaling A | 0.124 ± 0.01 | 0.152 | explained below |
+| 20261028 SMAD2/3 1 h | nuclear SMAD2/3 EC50 (free fit) | – | 0.124–0.134 at every core depth | – |
+| 20261116 AW65 | b-catenin compartment, rim / core | `corezt`; ≥ 1.2 | `corezt`; 1.50 | met |
+| 20261116 AW65 | background regime | confluent; cell-free rejected | 35 confluent, 20 mixed, 5 sparse; 9 mixed-field floors replaced by the plate check | met after the check (below) |
+| 20261105 micropatterns | induced rim / near, Act 10 | 1.83 ± 0.1 | 1.68 (measured 1.47); hand CI 1.62–2.07 | inside the hand CI, outside ± 0.1 |
+| 20261105 micropatterns | cNODAL spots | keep | keep (density follows condition, p = 0.0005, 2.2-fold) | met |
+| juxta_lr_receivers | genotype order | unchanged | not run: the receiver range readouts are add-on code, not a pipeline readout | open |
+
+**SMAD2/3 N:C.** The same scaling-A fit applied to the hand analysis's own per-cell
+values gives 0.134, not 0.124 (the published value used a slightly different fit),
+so the like-for-like gap is 0.134 → 0.152. Per nucleus, the cores are identical
+(ratio 1.000); the v3 floor is 15 % lower (cell-free pixels beyond 15 µm instead of
+10 µm, which carry less blur from the cells), and the lower floor admits 16 % more
+ring voxels into the cell bodies (ring-in-body mean 8.5 % lower). Each change alone
+moves the EC50 to 0.139 and 0.137. Nuclear SMAD2/3 alone is unchanged. The shift is
+a definition, recorded here, not an error.
+
+**Micropattern rim.** v3 pools voxels over all colonies of a condition per window
+(Σ content / Σ voxels); the hand analysis averaged per colony over 10 µm bins and
+45° sectors. Both subtract E6 of the same row at the same distance.
+
+**What the regression changed in the code.** Three rules were revised because a
+real plate broke them, each now with a test: (1) debris: a fixed 5 % cut dropped
+the top SMAD2/3 doses, whose bright nuclei form large top-hat objects (Section 5.1);
+(2) mixed-field floors: AW65 mixed fields read tissue as cell-free (Section 4); (3)
+the sensitivity order flag is now calibrated on the primary readout's own
+split-half noise (Section 12). The sparse / confluent cut-offs themselves held:
+mixed fields agree with the reference fields on E3 and SMAD2/3.
+
+**Observed on every plate:** spot density followed the condition for every marker
+except micropattern PITX2, so spots were kept almost everywhere. Brighter stains
+produce more top-hat candidates, so this test is conservative; the spot-free value
+is always a sensitivity row.

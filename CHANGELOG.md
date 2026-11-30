@@ -50,6 +50,11 @@ evidence are in `docs/MEASUREMENT.md`.
   `flatfield_qc.csv` with `flatfield_map_<projection>.npz` (usable as
   `measurement.flatfield_map`), `cross_channel.csv`, `covariate_slopes.csv`,
   `ring_edges.csv`, `blank_fields.csv`, `figures/measurement/`.
+- Plate-level checks that came out of the regression on real plates: a mixed
+  field whose cell-free floor is out of line with the plate's reference fields
+  (empty planes, sparse fields) gets the plate haze (`floor_corrections.csv`;
+  AW65); debris drops a field only if it is an outlier within its own condition;
+  the sensitivity order flag is calibrated on the primary's split-half noise.
 - Report section *Measurement decisions and their consequences*, first in
   `report.html`.
 - Decisions frozen in `measurement_frozen.yaml` beside `config.yaml` after the
