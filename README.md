@@ -395,7 +395,7 @@ micropattern_pipeline/             ← the code: one copy for the whole lab
 ├── main.py                        the command-line entry point
 ├── src/                           the pipeline
 ├── CHANGELOG.md · CONTRIBUTING.md  what changed in each version; how to change the code
-├── docs/                          CONFIG_GUIDE.md · REFERENCE.md · STATISTICAL_METHODS.md · PLATE_MAPS.md · SESSION_NOTES_2026-10.md
+├── docs/                          CONFIG_GUIDE.md · REFERENCE.md · STATISTICAL_METHODS.md · MEASUREMENT.md · PLATE_MAPS.md · SESSION_NOTES_2026-10.md
 ├── examples/                      adding your own analysis step
 └── tests/                         synthetic tests, no image data needed
 ```
@@ -407,6 +407,11 @@ files work from the laptop and the HPC.
 Each image gets a results folder next to it (`img.tif` → `img/`) holding the
 nuclear masks, the per-nucleus measurements, the colony mask and two pictures to
 check by eye: `segmentation_overlay.png` and `colony_overlay.png`.
+
+**Per-image measurements.** Next to the masks, `per_nuclei_intensities.joblib`
+holds the legacy per-nucleus medians; since measurement v3, `measurement_cells.parquet`
+and `measurement.json` hold every compartment of every channel with its background
+and the estimator used (`docs/MEASUREMENT.md` explains each definition and why).
 
 **One segmentation per image folder.** That folder holds either a 2-D or a 3-D
 segmentation (`segmentation_metadata.json` says which). To have both for the

@@ -18,6 +18,11 @@ src/provenance.py
 src/seg_status.py
 src/selection.py
 src/image_processing/__init__.py
+src/image_processing/backgrounds.py
+src/image_processing/compartments.py
+src/image_processing/measurement.py
+src/image_processing/spots.py
+tests/test_measurement.py
 src/image_processing/directory_walker.py
 src/image_processing/image_loader.py
 src/image_processing/intensity_extractor.py

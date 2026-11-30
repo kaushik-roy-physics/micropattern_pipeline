@@ -170,7 +170,8 @@ class Segmentation:
         self._write_metadata(out_dir, stats, anisotropy)
         # New masks: the intensities measured on the old ones are stale.
         from .intensity_extractor import CHECKPOINT as EXTRACTED
-        invalidate(out_dir, EXTRACTED)
+        from .measurement import CHECKPOINT as MEASURED
+        invalidate(out_dir, EXTRACTED, MEASURED)
 
         logger.info(
             "Segmentation [%s]: %s; %d nuclei (%d before filtering)",

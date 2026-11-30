@@ -1518,6 +1518,16 @@ def page_analysis() -> None:
         for sec in ("input", "channels", "segmentation", "intensity"):
             st.markdown(f"**{sec}**")
             auto_section(cfg, S + (sec,), essentials)
+        st.markdown("**measurement** (v3: compartments, backgrounds, spot candidates)")
+        st.caption("Measured inside the extract step, next to the legacy medians, which it "
+                   "never changes. Every nucleus is measured in every compartment (eroded "
+                   "cores, rings, territories, cell-body-restricted rings), with the camera "
+                   "offset and per-plane floor recorded together with the estimator used. "
+                   "Nothing here decides how a marker is read: that is the downstream "
+                   "audit's job. Changing a value re-measures on the next run without "
+                   "re-extracting. Definitions and the reasons behind each default: "
+                   "docs/MEASUREMENT.md.")
+        auto_section(cfg, S + ("measurement",), essentials)
     with tabs[2]:
         st.caption("How the main colony is found in each image, and when a colony is "
                    "flagged. Try settings on one image with the preview on the Essentials tab.")

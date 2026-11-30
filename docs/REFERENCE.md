@@ -643,6 +643,7 @@ Per image (in the image's result folder, next to the image):
 | --- | --- |
 | `nuclear_masks.tif`, `segmentation_overlay.png` | segmentation and its QC picture |
 | `per_nuclei_intensities.joblib` | per-nucleus intensities (raw, ÷ DAPI), centroids, sizes, channel health |
+| `measurement_cells.parquet`, `measurement_spots.parquet`, `measurement_spot_contrib.parquet`, `measurement.json` | measurement v3 per image: every compartment × channel, geometry, background estimates, spot candidates ([MEASUREMENT.md](MEASUREMENT.md)) |
 | `colony_mask.tif`, `colony_overlay.png` | the main colony and its QC picture |
 | `colony_nuclei.parquet` | per nucleus: `in_colony`, `dist_edge_um`, `r_center_um`, `r_norm` |
 | `colony.json` | diameter, fit quality, border fraction, neighbors, counts, settings |
@@ -706,6 +707,41 @@ autoscale). All use the Okabe-Ito palette
 together with line styles and markers, so they also read in grayscale.
 
 ---
+
+### Measurement v3 files (per image)
+
+The definitions, the order of operations and the reasoning behind every
+default are in [MEASUREMENT.md](MEASUREMENT.md); this is the file layout.
+
+`measurement_cells.parquet` has one row per nucleus (`label`). Geometry columns:
+`n_vox`, `volume_um3`, `n_planes`, `z_first`, `z_last`, `cz`, `cy`, `cx`,
+`diameter_um` (largest cross-section), `stacked_fraction` (share of the footprint
+another nucleus also covers), `height_um` (above the tissue slab base),
+`nn_distance_um`, `n_neighbors_15um`, `touches_border`. Then, for every
+compartment `<comp>` and channel `<c>`:
+
+| Column | Meaning |
+|:--|:--|
+| `<comp>__n` | voxels in the compartment (same for every channel) |
+| `<comp>__ch<c>__mean` | mean intensity, **not** background-subtracted |
+| `<comp>__ch<c>__nsat` | voxels at the detector ceiling |
+| `<comp>__ch<c>__mean_ff` | flat-field corrected mean (only with `flatfield: apply`) |
+| `whole__ch<c>__median` | whole-nucleus median (the legacy readout) |
+| `floor__ch<c>` | floor o + h averaged over the nucleus's planes: subtract it for background-subtracted values |
+
+Compartments: `whole`, `rim`, `core0.65`, `core1.3`, `core2` (in-plane erosions in
+µm), `corezt` (3-D, nuclei spanning ≥ 5 planes), `ring` (1.3–3.9 µm outside the
+nucleus), `territory` (to the midline between neighbors, ≤ 10 µm),
+`ringbody<c>` / `territorybody<c>` (restricted to cell bodies of channel `<c>`),
+and `cap` (3-D, fine z only). Compartments a field cannot support are left out
+and `measurement.json` says why (`capabilities`, `warnings`).
+
+A spot-free value for any threshold `k`:
+`(n·mean − Σ sum) / (n − Σ n_vox)` over the rows of
+`measurement_spot_contrib.parquet` for that channel, compartment and label whose
+spot has `peak_score ≥ k` in `measurement_spots.parquet`.
+
+
 
 ## Extending the pipeline
 

@@ -1,11 +1,19 @@
-# Measurement model (design for analysis_pipeline_v2 3.0 / micropattern_pipeline 2.0)
+# Measurement model (analysis_pipeline_v2 3.0 / micropattern_pipeline 2.0)
 
-> **Status: design accepted (2026-11-29), not yet implemented.** The numeric
-> thresholds are accepted as written; the sparse / confluent cut-offs
-> (Section 5.2) are provisional until checked on real plates. It fixes the definitions, the order of operations, the
-> decision rules and the configuration before code is written. The survey that
-> motivates it is `KR/TODO_intensity_standardization_strategy.md`. This file is
-> shared verbatim by both pipelines (`tools/check_shared.sh`).
+> **Status (2026-11-29).** Design accepted; the numeric thresholds are accepted
+> as written, and the sparse / confluent cut-offs (Section 5.2) are provisional
+> until checked on real plates. Implementation proceeds in phases:
+>
+> | Phase | Content | Status |
+> |:--|:--|:--|
+> | 1 | per-image measurement: compartments, geometry, offset and floor, regime, body masks, spot candidates, slab-mean projection, optional flat field (Sections 3, 4, 5.1–5.2, 7, 9; files in Section 12) | **implemented** |
+> | 2 | plate-level audit: tissue floor from negatives, spot rule, DAPI rule, erosion plateau, flat-field QC, decision log (Sections 4 tissue floor, 5.3, 5.4 QC, 8, 10) | planned |
+> | 3 | readouts, spaces, gates, sensitivity tables, report section (Sections 6, 8, 10) | planned |
+> | 4 | optional modules: ring calibration, junction split, covariates, granules | planned |
+>
+> The survey that motivates the design is
+> `KR/TODO_intensity_standardization_strategy.md`. This file is shared verbatim by
+> both pipelines (`tools/check_shared.sh`).
 
 This document answers one question: **how does a pixel value become a number per
 cell, and why each step is done the way it is.** Every readout the pipeline
@@ -92,9 +100,14 @@ the territory volume.
 
 **Cell-body mask.** Voxels whose Gaussian-smoothed ($\sigma$ = 1 px) value in a
 *cell-filling channel* exceeds the local free level by `body_k` robust SD
-(MAD × 1.4826). The channel is chosen by the audit (highest body-vs-free
-contrast, lowest ridge fraction; SMAD2 or SMAD2/3 when present), or set with
-`measurement.body_channel`. In confluent tissue the mask keeps essentially the
+(MAD × 1.4826, floored at one camera count so a noise-free reference cannot
+put the threshold on the floor itself). The reference pixels are the cell-free
+pixels of each plane where the regime allows, otherwise the dimmest 2 % of the
+slab. Phase 1 builds one mask per marker channel (`body_channels: auto`), giving
+`ringbody<c>` and `territorybody<c>` for each; the Phase 2 audit then picks the
+body channel of the plate (highest body-vs-free contrast, lowest ridge fraction;
+SMAD2 or SMAD2/3 when present), or you name it with
+`downstream.measurement.markers`. In confluent tissue the mask keeps essentially the
 whole ring, which is the correct answer there.
 
 **Junction mask.** Sato ridge filter at scales 1 and 2 px on the membranous
@@ -104,8 +117,17 @@ channel is classified `membrane` or `nuclear_pool` (Section 6).
 ## 4. Background estimators
 
 Each term has a preferred estimator and fallbacks, tried in order. The
-estimator actually used is written per image × channel × plane to
+estimator actually used is written per image × channel (offset) and per plane
+(floor) to `measurement.json`; Phase 2 collects them plate-wide into
 `tables/background.csv`.
+
+**Floor per nucleus.** The floor can differ between planes, and a nucleus spans
+several. `measurement_cells.parquet` therefore carries `floor__ch<c>`, the
+per-plane floor averaged over the nucleus's own voxels. A background-subtracted
+value is `<comp>__ch<c>__mean − floor__ch<c>`. Worked example: a nucleus in planes
+6–13 of a stack whose floor rises 100, 105, 110 … by 5 per plane has
+`floor = 100 + 5 × 9.5 = 147.5`; a core mean of 1,147.5 is 1,000 above it
+(this is a test case in `tests/test_measurement.py`).
 
 ### Camera offset $o$
 
@@ -123,8 +145,10 @@ estimator actually used is written per image × channel × plane to
    nucleus, in connected regions ≥ `min_free_region_um2`, with at least
    `min_free_px` of them in the plane. On micropatterns: the band
    15–75 µm outside the colony (the v2 `local` method).
-2. **Empty planes above the tissue**, for confluent stacks without cell-free
-   pixels. They contain offset plus haze but no tissue.
+2. **Empty planes outside the tissue**, for confluent stacks without cell-free
+   pixels: the median of planes more than two planes outside the slab. They
+   contain offset plus haze but no tissue. Stacks trimmed to the tissue before
+   segmentation (a 2-plane margin) usually have too few, and fall through to 3.
 3. The camera offset $o$ alone (haze left in; the report says so).
 
 The regime (Section 5.2) decides which estimator is even eligible: in a field
@@ -402,62 +426,94 @@ headline numbers (field medians per condition, main contrast, EC50s) under each
 alternative compartment, background and space. A conclusion that changes sign
 or significance under a listed alternative is flagged in the summary.
 
-## 11. Configuration (proposed)
+## 11. Configuration
+
+Settings that act on images live in the per-image block `defaults.measurement`
+(implemented, Phase 1; every key is in `templates/config.yaml` with its
+explanation and is shown in the GUI under *Analysis settings → Images &
+segmentation → measurement*):
 
 ```yaml
-measurement:
-  preset: v3                     # v3 | legacy_v2 (reproduces 2.0.1 / 1.0.1 exactly)
-  projection: auto               # auto | slab_mean | mip   (2-D runs only)
-  flatfield: qc                  # qc (estimate + report, apply nothing) | apply | none | <path to map per channel>
-  flatfield_vignetting_min: 0.85 # corner/center below this → audit recommends apply
-  compartments:
-    core_erosions_um: [0.65, 1.3, 2.0]
-    ring_inner_um: 1.3
-    ring_outer_um: 3.9
-    corezt: auto                 # auto (by N_z) | true | false
-    territory: true
-  body_channel: auto             # auto | <marker name> | none
-  body_k: 3.0
-  background:
-    dark_frame: null             # path; optional, preferred when present
-    free_distance_um: 15
-    min_free_px: 2000
-    min_free_region_um2: 200
-    colony_band_um: [15, 75]     # micropattern_pipeline only
-    negative_match: plate        # plate | row | stain_set   (which negatives define t)
-  artifacts:
+defaults:
+  measurement:
+    enabled: true
+    projection: auto               # 2-D runs on z-stacks: auto = slab mean | mip
+    flatfield: qc                  # qc | apply | none
+    flatfield_map: null            # scope-level map (.npz ch<c> or (C,Y,X) .tif); needed for apply
+    compartments:
+      core_erosions_um: [0.65, 1.3, 2.0]
+      ring_inner_um: 1.3
+      ring_outer_um: 3.9
+      territory_max_um: 10.0
+      corezt_min_planes: 5
+      cap_planes: 2
+    body_channels: auto            # auto = every marker channel | [indices] | []
+    body_k: 3.0
+    background:
+      dark_frame: null
+      free_distance_um: 15.0
+      min_free_px: 2000
+      min_free_region_um2: 200.0
+      regime_near_um: 10.0
+      regime_sparse_min: 0.15
+      regime_confluent_max: 0.02
+    artifacts:
+      spot_radius_um: 2.6
+      spot_k_min: 5.0              # candidate threshold; the removal threshold is set in Phase 2
+      spot_max_um3: 60.0
+```
+
+Settings that decide how markers are read live in `downstream.measurement`
+(planned, Phases 2–3):
+
+```yaml
+downstream:
+  measurement:
+    preset: v3                     # v3 | legacy_v2 (reproduces 2.0.1 / 1.0.1 exactly)
+    flatfield_vignetting_min: 0.85 # corner/center below this → audit recommends apply
+    negative_match: plate          # plate | row | stain_set   (which negatives define t)
     blank_margin: 50
-    spot_radius_um: 2.6
-    spot_max_um3: 60
     spot_negative_rate: 0.001
     spot_default_k: 8
     debris_max_fraction: 0.05
-  audit:
-    enabled: true
-    dapi_slope_threshold: 0.5
-    plateau_tolerance: 0.03
-    covariates: false            # within-field height / volume / neighbors / stacked adjustment
-  markers: {}                    # per-marker overrides, e.g. {PITX2: {space: bgsub, compartment: core_1.3}, cNODAL: {class: secreted, spots: keep}}
-  frozen: {}                     # written by the first run; edit or delete an entry to re-decide it
+    audit:
+      enabled: true
+      dapi_slope_threshold: 0.5
+      plateau_tolerance: 0.03
+      covariates: false
+    markers: {}                    # e.g. {PITX2: {space: bgsub, compartment: core1.3}, cNODAL: {class: secreted, spots: keep}}
+    frozen: {}                     # written by the first run; edit or delete an entry to re-decide it
 ```
 
-Plate-map additions (all optional): `secondary_only: true`, `unstained: true`,
-and `membrane_stain` as a marker class. Existing `class`, `control_for` and
-`positive_for` define the negative populations for $t$ and for gates, as they
-already do for gates in v2.
+Plate-map additions (all optional, Phase 2): `secondary_only: true`,
+`unstained: true`, and `membrane_stain` as a marker class. Existing `class`,
+`control_for` and `positive_for` define the negative populations for $t$ and for
+gates, as they already do for gates in v2.
 
-## 12. Outputs (proposed)
+## 12. Outputs
+
+**Per image (Phase 1, implemented)**, next to the masks:
 
 | File | Content |
 |:--|:--|
-| `<image>/compartments.parquet` | long format: label, channel, compartment, mean, median, sum, n_vox |
-| `<image>/background.json` | $o$, per-plane $o+h$, estimator used, spread, n pixels |
-| `<image>/spots.parquet` | per spot: position, volume, peak, channel, owning label |
-| `analysis/tables/background.csv` | all of the above, plate-wide |
+| `measurement_cells.parquet` | one row per nucleus: geometry, then `<comp>__n`, `<comp>__ch<c>__mean`, `<comp>__ch<c>__nsat`, `<comp>__ch<c>__mean_ff` (flat field applied only), `whole__ch<c>__median`, `floor__ch<c>` |
+| `measurement_spots.parquet` | spot candidates: channel, id, peak position, voxels, peak score, peak value, owning nucleus |
+| `measurement_spot_contrib.parquet` | voxels and intensity sum of each spot inside each (compartment, nucleus) |
+| `measurement.json` | settings and hash, projection, pixel sizes, slab, empty planes, regime, offset and per-plane floor per channel with estimator, body-mask thresholds, spot statistics, debris, capabilities, warnings |
+
+Wide rather than long: one row per nucleus keeps a 3-D field (≈ 3,000 nuclei ×
+about 20 compartments × 4 channels) at a few MB, and assembling a plate is a
+concatenation.
+
+**Per plate (Phases 2–3, planned)**:
+
+| File | Content |
+|:--|:--|
+| `analysis/tables/background.csv` | offsets and floors of every image, plate-wide |
 | `analysis/measurement_decisions.json` | Section 10 |
 | `analysis/tables/sensitivity_<marker>.csv` | headline numbers under each alternative |
 | `analysis/figures/measurement/` | leakage plateau, DAPI audit, spot test, regime map, flat field, ring calibration |
-| `intensities.parquet` | per nucleus, columns `<marker>__<readout>__<space>` (e.g. `PITX2__core1.3__bgsub`); legacy `raw` / `dapi_norm` columns kept |
+| `intensities.parquet` | columns `<marker>__<readout>__<space>` (e.g. `PITX2__core1.3__bgsub`); legacy `raw` / `dapi_norm` kept |
 
 ## 13. Acceptance: the regression suite
 

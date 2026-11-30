@@ -69,6 +69,7 @@ def _extraction_current(out_dir: Path) -> bool:
 
 class IntensityExtractor:
     def __init__(self, cfg: dict):
+        self.cfg = cfg
         chan = cfg.get("channels", {})
         self.dapi_index: int = int(chan.get("dapi_index", 0))
         self.marker_channels: list[int] = [int(c) for c in chan.get("marker_channels", [])]
@@ -91,6 +92,7 @@ class IntensityExtractor:
         seg_mode = segmented_mode(out_dir)
         if checkpoint.exists() and not force and _extraction_current(out_dir):
             logger.debug("IntensityExtractor: %s already extracted.", path.name)
+            self._measure(out_dir, seg_mode or self.mode, force=False)
             return
         if seg_mode is not None and seg_mode != self.mode:
             # Channels must be read in the masks' own geometry (z-stack vs MIP).
@@ -185,6 +187,18 @@ class IntensityExtractor:
             "IntensityExtractor [%s]: %s; %d nuclei, channels %s",
             mode, path.name, labels.size, self.marker_channels,
         )
+        self._measure(out_dir, mode, force=force)
+
+    def _measure(self, out_dir: Path, mode: str, force: bool) -> None:
+        """Measurement v3 (compartments, backgrounds, spots); see ``measurement.py``.
+
+        Runs after the legacy medians above, which it never changes, and has its
+        own checkpoint and settings hash: changing a ``measurement`` setting
+        re-measures without re-extracting, and re-segmenting invalidates both.
+        """
+        from .measurement import measure
+        ceiling = self.saturation_value if self.saturation_value is not None else 65535.0
+        measure(out_dir, self.cfg, mode, saturation_value=ceiling, force=force)
 
 
 # ---------------------------------------------------------------------------

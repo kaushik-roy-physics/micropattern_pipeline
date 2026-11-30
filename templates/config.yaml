@@ -69,6 +69,40 @@ defaults:
     saturation_value: null
 
   # -------------------------------------------------------------------------
+  # Measurement v3: every compartment, background and spot candidate per nucleus
+  # (docs/MEASUREMENT.md). Runs inside `extract`, after the legacy medians above,
+  # which it never changes. Writes measurement_cells.parquet, measurement_spots.parquet,
+  # measurement_spot_contrib.parquet and measurement.json next to each image's masks.
+  # Changing anything here re-measures on the next run without re-extracting.
+  # -------------------------------------------------------------------------
+  measurement:
+    enabled: true                # false → legacy extraction only
+    projection: auto             # 2-D runs on z-stacks: auto = mean over the tissue slab (linear: backgrounds subtract exactly) | mip
+    flatfield: qc                # qc = estimated and reported downstream, never applied | apply = correct with flatfield_map (uncorrected values kept) | none
+    flatfield_map: null          # scope-level illumination map (.npz with ch<c> arrays, or a (C, Y, X) .tif); needed for apply
+    compartments:
+      core_erosions_um: [0.65, 1.3, 2.0]  # in-plane erosions of the nucleus; the audit picks the depth where the value plateaus
+      ring_inner_um: 1.3         # cytoplasmic ring starts this far outside the nucleus (skips the nuclear blur zone)...
+      ring_outer_um: 3.9         # ...and ends here (validated against N-CAD whole-cell masks on E3)
+      territory_max_um: 10.0     # per-cell cytoplasmic territory: grown to the midline between neighbors, at most this far
+      corezt_min_planes: 5       # corezt (core without top/bottom plane) only for nuclei spanning at least this many planes
+      cap_planes: 2              # planes above/below each nucleus sampled for the axial leakage test (3-D, fine z only)
+    body_channels: auto          # channels whose signal defines cell bodies (ringbody<c>, territorybody<c>): auto = every marker channel | [1, 2] | []
+    body_k: 3.0                  # a voxel is cell body when its smoothed value clears the free level + k robust SD
+    background:
+      dark_frame: null           # optional dark image (shutter closed, same exposure); preferred camera-offset estimate when given
+      free_distance_um: 15.0     # cell-free pixels lie farther than this from every nucleus
+      min_free_px: 2000          # fewer cell-free pixels in a plane → next floor estimator (empty planes, then offset)
+      min_free_region_um2: 200.0 # ignore cell-free specks smaller than this
+      regime_near_um: 10.0       # field regime from the share of pixels farther than this from any nucleus...
+      regime_sparse_min: 0.15    # ...≥ this → sparse (provisional; to be checked on real plates)
+      regime_confluent_max: 0.02 # ...< this → confluent: cell-free pixels are rejected as background
+    artifacts:
+      spot_radius_um: 2.6        # top-hat radius: structures smaller than this are spot candidates
+      spot_k_min: 5.0            # candidate threshold (robust SD of tissue top-hat); the removal threshold is set downstream from negatives
+      spot_max_um3: 60.0         # larger bright objects are debris, not spots
+
+  # -------------------------------------------------------------------------
   # Experiment annotation (well/condition manifest)
   # -------------------------------------------------------------------------
   experiment:
