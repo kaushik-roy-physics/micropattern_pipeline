@@ -1272,8 +1272,13 @@ class Audit:
         cond = self.cond[uid]
         ok = self.analysable(block)
         dose_col = self._dose_column()
-        dose = (pd.to_numeric(self.data.cells[dose_col], errors="coerce").to_numpy()[uid]
+        dose = (pd.to_numeric(self.data.cells[dose_col].astype(str), errors="coerce").to_numpy()[uid]
                 if dose_col else None)
+        # an EC50 per facet (a crossed factor such as the ligand): never across two curves
+        fkeys = [k for k in ((self.cfg.get("conditions") or {}).get("facet_key") or [])
+                 if k in self.data.cells.columns and k != dose_col]
+        facet = (self.data.cells[fkeys].astype(str).agg(" | ".join, axis=1).to_numpy()[uid]
+                 if fkeys else np.full(len(uid), "all", object))
         rows = []
 
         def summarize(v):
@@ -1298,12 +1303,17 @@ class Audit:
             common = cm.index.intersection(cm_primary.index)
             rho = (float(pd.Series(cm[common]).rank().corr(pd.Series(cm_primary[common]).rank()))
                    if len(common) >= 3 else np.nan)
-            ec50 = np.nan
+            ec50, ec50s = np.nan, {}
             if dose is not None:
-                fd = pd.DataFrame({"v": v, "d": dose, "c": cond, "f": field})[ok & np.isfinite(v)]
-                byf = fd.groupby("f").agg(v=("v", "median"), d=("d", "first"))
-                dm = byf.groupby("d")["v"].median()
-                ec50 = hill_ec50(dm.index.to_numpy(float), dm.to_numpy(float))
+                fd = pd.DataFrame({"v": v, "d": dose, "f": field, "g": facet})[ok & np.isfinite(v)]
+                byf = fd.groupby("f").agg(v=("v", "median"), d=("d", "first"), g=("g", "first"))
+                best = -1
+                for g_, part in byf.groupby("g"):
+                    dm = part.groupby("d")["v"].median()
+                    e = hill_ec50(dm.index.to_numpy(float), dm.to_numpy(float))
+                    ec50s[str(g_)] = e
+                    if np.isfinite(e) and len(dm) > best:
+                        ec50, best = e, len(dm)
             spread = float(np.subtract(*np.nanpercentile(f["v"], [75, 25]))) if len(f) else np.nan
             rows.append({
                 "seg_mode": sm, "marker": marker, "alternative": name,
@@ -1316,6 +1326,8 @@ class Audit:
                 "pos_frac_top": float(pos.get(top, np.nan)) if len(pos) else np.nan,
                 "pos_frac_bottom": float(pos.get(bot, np.nan)) if len(pos) else np.nan,
                 "ec50": ec50, "dose_column": dose_col,
+                "ec50_by_facet": json.dumps({k: (None if not np.isfinite(x) else x)
+                                             for k, x in ec50s.items()}),
                 "condition_medians": json.dumps({str(k): float(x) for k, x in cm.items()}),
             })
         # flags against the primary

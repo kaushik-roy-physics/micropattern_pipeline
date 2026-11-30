@@ -1332,21 +1332,21 @@ def page_analysis() -> None:
         preset = c1.radio(
             "How markers are read", ["v3", "legacy_v2"],
             index=0 if preset == "v3" else 1, horizontal=True,
-            format_func={"v3": "audited (v3)", "legacy_v2": "as in v2.0.1"}.get,
+            format_func={"v3": "audited (v3)", "legacy_v2": "as in v1.0.1"}.get,
             help="audited (v3): the measurement step decides, per marker and from this "
                  "plate's own data, the compartment, the background, whether bright spots "
                  "are removed and whether dividing by the nuclear stain helps, and writes "
                  "every decision with its evidence into the report (docs/MEASUREMENT.md). "
-                 "as in v2.0.1: whole-nucleus medians, raw or ÷ nuclear stain, exactly as "
+                 "as in v1.0.1: whole-nucleus medians, raw or ÷ nuclear stain, exactly as "
                  "the previous version read them.")
         core.set_in(cfg, D + ("measurement", "preset"), preset)
         default_space = core.get_in(cfg, D + ("default_space",), "dapi_norm")
         if preset == "legacy_v2":
             default_space = c1.radio(
-                "Standard markers, by default (v2)", ["dapi_norm", "raw"],
+                "Standard markers, by default (1.0.1)", ["dapi_norm", "raw"],
                 index=0 if default_space == "dapi_norm" else 1, horizontal=True,
                 format_func={"dapi_norm": "÷ nuclear stain", "raw": "raw intensity"}.get,
-                help="What the 'intensity' column below starts from under legacy_v2. "
+                help="What the 'intensity' column below starts from under legacy_v2 (as in 1.0.1). "
                      "Per-marker choices in the table override it.")
             core.set_in(cfg, D + ("default_space",), default_space)
         else:

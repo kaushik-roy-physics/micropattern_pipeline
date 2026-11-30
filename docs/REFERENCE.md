@@ -200,8 +200,9 @@ skipped, so re-running the whole analysis after changing a bin width redoes only
 | Step | Reads | Does | Writes |
 | --- | --- | --- | --- |
 | `colony` | `nuclear_masks.tif`, `image_metadata.json` per image | main colony, edge, circle fit, outliers, edge distance; one QC overlay per image. Per-image checkpoints; parallel on CPU | per image: `colony_mask.tif`, `colony_nuclei.parquet`, `colony.json`, `colony_overlay.png` |
-| `signaling` | `nuclear_masks.tif`, `colony_mask.tif`, channel TIFFs, manifests | only for signaling markers: nucleus core, cytoplasmic ring, local background, `nuc_bgsub` and `nc_ratio` per nucleus. Per-image checkpoints (re-measures only images whose settings changed); parallel on CPU | per image: `signaling_nuclei.parquet`, `signaling.json`, `signaling_rings.png`; `tables/signaling_background.csv` (every image's background, method, outlier flag within its stain set); `figures/signaling/` |
-| `assemble` | manifests, `per_nuclei_intensities.joblib`, colony and signaling output | one cell table for the experiment with colony columns attached | `cells.parquet`, `intensities.parquet`, `colonies.csv`, `field_channel_qc.csv` |
+| `signaling` | `nuclear_masks.tif`, `colony_mask.tif`, channel TIFFs, manifests | only for signaling markers in images **without** a v3 measurement (or under `legacy_v2`; otherwise the v3 values are used): nucleus core, cytoplasmic ring, local background, `nuc_bgsub` and `nc_ratio` per nucleus. Per-image checkpoints (re-measures only images whose settings changed); parallel on CPU | per image: `signaling_nuclei.parquet`, `signaling.json`, `signaling_rings.png`; `tables/signaling_background.csv` (every image's background, method, outlier flag within its stain set); `figures/signaling/` |
+| `assemble` | manifests, `per_nuclei_intensities.joblib`, colony, signaling and v3 measurement output | one cell table for the experiment with colony columns and the v3 compartment means, floors and geometry attached | `cells.parquet`, `intensities.parquet`, `colonies.csv`, `field_channel_qc.csv`, `measurement_fields.parquet`, `measurement_spots.parquet`, `measurement_spot_contrib.parquet` |
+| `measurement` | the cell tables, per-image flat-field grids | the v3 audit ([MEASUREMENT.md](MEASUREMENT.md)): per marker and projection, stain class, compartment (erosion plateau), tissue floor *t* from the negatives (per plate row and per 25 µm of distance from the edge on micropatterns), spot rule, nuclear-stain rule, flat field from the cell-free surface (QC only), cross-channel components, covariates, ring edges; applies the decisions and freezes them beside the config | `measurement_decisions.json`, `measurement_resolved.json`, audited space columns in `intensities.parquet`, `tables/measurement_audit.csv`, `background.csv`, `measurement_regimes.csv`, `tissue_floor.csv`, `sensitivity_*.csv`, `flatfield_qc.csv`, `cross_channel.csv`, `covariate_slopes.csv`, `ring_edges.csv`, `blank_fields.csv`, `figures/measurement/`, `<experiment>/measurement_frozen.yaml` |
 | `qc` | the cell tables | colony geometry flags, per-colony staining QC, per-marker channel QC; nuclei whose median sits at the detector ceiling (any channel) are dropped from every analysis (`qc.drop_saturated_nuclei`); warns when a marker is divided by a histone nuclear channel (`nuclear_stain`) | `tables/qc_colonies.csv`, `qc_fields.csv`, `qc_marker_colonies.csv`, `qc_saturated_nuclei.csv` (only when any), `figures/qc/` |
 | `thresholds` | in-colony nuclei of kept colonies | positivity gate per marker × scope | `tables/thresholds.csv`, `control_assignment.csv`, `figures/thresholds/` |
 | `boundary` (optional) | in-colony nuclei, `thresholds.csv` | per colony: logistic boundary position (x50) and width of each marker (gate calls and intensity), crossing / overlap / double-positive fraction of facing marker pairs, interior signaling peak and its offsets, border roughness and angular registration; angular-sector bootstrap SE; summary across replicates | `tables/boundary_colonies.csv`, `boundary_fits.csv`, `boundary_summary.csv`, `boundary_sectors.csv` (border per angular sector), `boundary_registered.csv` (profiles vs distance from the border, angle-averaged and registered), `figures/boundary/` (by condition, `registered_<marker>.png`, `roughness_<marker>.png`), `figures/boundary/borders/` (per-colony border maps); bin check (`boundary.bin_check`): every position and width refitted with other bins, `boundary_bin_check.csv`, `boundary_bin_check_summary.csv` (shift in µm and in units of the bootstrap SE), `figures/boundary/bin_check.png` |
@@ -740,6 +741,31 @@ A spot-free value for any threshold `k`:
 `(n·mean − Σ sum) / (n − Σ n_vox)` over the rows of
 `measurement_spot_contrib.parquet` for that channel, compartment and label whose
 spot has `peak_score ≥ k` in `measurement_spots.parquet`.
+
+Schema 2 adds `measurement_ffqc.npz` (flat-field QC grids: the cell-free surface,
+`free_ch<c>`, is what micropattern runs use), the `profiles` entry of
+`measurement.json` (every channel in 1-pixel bands from the nuclear edge) and,
+for `junction_channels`, `ringjunc<c>` / `ringcyto<c>`.
+
+### Measurement v3 at plate level (the `measurement` step)
+
+How each marker is read is decided per plate and written into the report
+section *Measurement decisions and their consequences*; the rules are in
+[MEASUREMENT.md](MEASUREMENT.md) Sections 4–10 and the tables in Section 12.
+What matters most on micropatterns:
+
+- **Tissue floor per distance from the edge.** With `negative_match: row` (the
+  template default here) the E6 colonies of the same plate row are the negative,
+  and *t* is taken per 25 µm of distance from the edge, so the induced value at
+  the rim is measured against the E6 rim, not the E6 center.
+- **Cytoplasm from one body channel.** `downstream.measurement.body_channel:
+  SMAD2` makes the SMAD2 cell-body mask the cytoplasm of every marker (the
+  20261105 NODAL analysis); `content` = (territory-in-body mean − floor) × its
+  voxels is the per-cell amount, and a window's concentration is Σ content /
+  Σ voxels.
+- **Flat field from the cell-free surface only.** Colony pixels would teach the
+  map the radial pattern.
+- **`legacy_v2`** reads exactly what 1.0.1 read.
 
 
 

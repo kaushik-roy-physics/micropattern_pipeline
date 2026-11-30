@@ -38,6 +38,19 @@ or on your laptop. No code or YAML needed.
 
 ---
 
+> **New in 2.0: how each marker's number is defined is audited, not assumed.**
+> Every nucleus is measured in every compartment (eroded cores, rings, cell
+> territories), above a background estimated per image and per plane. For each
+> marker the analysis then decides, from the plate's own controls, which
+> compartment to read, whether bright spots are removed, and whether dividing by
+> DAPI helps. It shows each decision with its evidence, and a table of how the
+> result would change under every alternative, at the top of `report.html`. The
+> decisions are kept in `measurement_frozen.yaml` beside `config.yaml`, so reruns
+> read the plate the same way. To get exactly the 1.0.1 numbers, choose *as in
+> v1.0.1* under *Analysis settings → Markers* in the GUI
+> (`downstream.measurement.preset: legacy_v2`). Background and reasoning:
+> [docs/MEASUREMENT.md](docs/MEASUREMENT.md).
+
 ## Contents
 
 1. [Quick start](#1-quick-start)

@@ -306,6 +306,27 @@ comes from cell-free pixels (`regime: sparse` or `mixed` in `measurement.json`);
 inside a confluent colony there are none, which is why the regime is decided per
 field rather than assumed.
 
+## 10c. Measurement v3: how each marker is read
+
+The `measurement` step audits every choice on the plate's own data, applies it,
+and freezes it in `measurement_frozen.yaml` beside `config.yaml`
+([MEASUREMENT.md](MEASUREMENT.md) Section 10). The report opens with the decision
+table and a sensitivity table. The cases where you set something:
+
+| Situation | Setting |
+| --- | --- |
+| You want exactly the 1.0.1 numbers | `downstream.measurement.preset: legacy_v2` |
+| The negative is the E6 colony of the same row | `downstream.measurement.negative_match: row` (template default) and `control_for: [NODAL]` on the E6 wells |
+| One stain fills the cells and should define the cytoplasm of every marker | `downstream.measurement.body_channel: SMAD2` |
+| A marker's class is not what the audit found (see the decision table) | `downstream.measurement.markers: {cNODAL: {class: secreted}}` |
+| You know whether spots are biology for a marker | `downstream.measurement.markers: {cNODAL: {spots: keep}}` |
+| You want to re-decide a frozen choice | delete its entry from `measurement_frozen.yaml` |
+| A secondary-only or unstained well is on the plate | `secondary_only: true` / `unstained: true` on it in the plate map: used for *t* when a marker has no negative |
+
+`default_space` is used only under `legacy_v2`. A `space:` written for a marker in
+`downstream.markers` still wins over the audit, so delete old `space: raw` entries
+to let the audit decide.
+
 ## 11. Before you submit
 
 1. GUI step 4, **Run check** (or `python main.py check --config config.yaml`):
