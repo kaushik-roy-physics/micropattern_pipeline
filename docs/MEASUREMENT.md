@@ -252,6 +252,11 @@ from a uniform reference image (dye slide) or from the cell-free surface around
 colonies, never from colony pixels. Split-half maps (even vs odd fields) are
 always reported; a low split-half correlation means the map is noise.
 
+**Decision (2026-11-29).** On standard plates, apply the correction (scope-level
+smooth map, by path) whenever gates or positive fractions are reported, with the
+uncorrected values always reported alongside; leave it off when only levels and
+contrasts are reported. The default mode stays `qc`; the config opts in.
+
 **Modes.** `flatfield: qc` (default) estimates and maps $F$, reports its range,
 CV, corner/center ratio, split-half agreement, the condition test (ii) and the
 predicted added spread, and applies nothing. `apply` corrects before measurement,
