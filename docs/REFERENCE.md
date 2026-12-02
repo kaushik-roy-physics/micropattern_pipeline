@@ -199,7 +199,7 @@ skipped, so re-running the whole analysis after changing a bin width redoes only
 
 | Step | Reads | Does | Writes |
 | --- | --- | --- | --- |
-| `colony` | `nuclear_masks.tif`, `image_metadata.json` per image | main colony, edge, circle fit, outliers, edge distance; one QC overlay per image. Per-image checkpoints; parallel on CPU | per image: `colony_mask.tif`, `colony_nuclei.parquet`, `colony.json`, `colony_overlay.png` |
+| `colony` | `nuclear_masks.tif`, `image_metadata.json` per image | main colony, edge, circle fit, outliers, edge distance; one QC overlay per image. Runs on every segmented image, with or without a v3 measurement: colony geometry is not part of measurement v3 and every later step needs it. Per-image checkpoints; parallel on CPU | per image: `colony_mask.tif`, `colony_nuclei.parquet`, `colony.json`, `colony_overlay.png` |
 | `signaling` | `nuclear_masks.tif`, `colony_mask.tif`, channel TIFFs, manifests | only for signaling markers in images **without** a v3 measurement (or under `legacy_v2`; otherwise the v3 values are used): nucleus core, cytoplasmic ring, local background, `nuc_bgsub` and `nc_ratio` per nucleus. Per-image checkpoints (re-measures only images whose settings changed); parallel on CPU | per image: `signaling_nuclei.parquet`, `signaling.json`, `signaling_rings.png`; `tables/signaling_background.csv` (every image's background, method, outlier flag within its stain set); `figures/signaling/` |
 | `assemble` | manifests, `per_nuclei_intensities.joblib`, colony, signaling and v3 measurement output | one cell table for the experiment with colony columns and the v3 compartment means, floors and geometry attached | `cells.parquet`, `intensities.parquet`, `colonies.csv`, `field_channel_qc.csv`, `measurement_fields.parquet`, `measurement_spots.parquet`, `measurement_spot_contrib.parquet` |
 | `measurement` | the cell tables, per-image flat-field grids | the v3 audit ([MEASUREMENT.md](MEASUREMENT.md)): per marker and projection, stain class, compartment (erosion plateau), tissue floor *t* from the negatives (per plate row and per 25 µm of distance from the edge on micropatterns), spot rule, nuclear-stain rule, flat field from the cell-free surface (QC only), cross-channel components, covariates, ring edges; applies the decisions and freezes them beside the config | `measurement_decisions.json`, `measurement_resolved.json`, audited space columns in `intensities.parquet`, `tables/measurement_audit.csv`, `background.csv`, `measurement_regimes.csv`, `tissue_floor.csv`, `sensitivity_*.csv`, `flatfield_qc.csv`, `cross_channel.csv`, `covariate_slopes.csv`, `ring_edges.csv`, `blank_fields.csv`, `floor_corrections.csv`, `figures/measurement/`, `<experiment>/measurement_frozen.yaml` |
@@ -726,9 +726,10 @@ compartment `<comp>` and channel `<c>`:
 | `<comp>__n` | voxels in the compartment (same for every channel) |
 | `<comp>__ch<c>__mean` | mean intensity, **not** background-subtracted |
 | `<comp>__ch<c>__nsat` | voxels at the detector ceiling |
-| `<comp>__ch<c>__mean_ff` | flat-field corrected mean (only with `flatfield: apply`) |
+| `<comp>__ch<c>__mean_ff` | flat-field corrected mean (only with `flatfield: apply`); this is the value the audit reads |
 | `whole__ch<c>__median` | whole-nucleus median (the legacy readout) |
 | `floor__ch<c>` | floor o + h averaged over the nucleus's planes: subtract it for background-subtracted values |
+| `floor_ff__ch<c>` | the same floor measured on the corrected image (only with `flatfield: apply`); pair it with `__mean_ff` |
 
 Compartments: `whole`, `rim`, `core0.65`, `core1.3`, `core2` (in-plane erosions in
 µm), `corezt` (3-D, nuclei spanning ≥ 5 planes), `ring` (1.3–3.9 µm outside the

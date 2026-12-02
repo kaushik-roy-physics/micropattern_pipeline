@@ -105,20 +105,9 @@ def step_colony(ctx) -> bool:
                        "Segment them first, or leave this dataset out (--datasets).",
                        name, k, total)
     jobs = [j for j in jobs if (j[1] / colony_mod.MASKS_NAME).exists()]
-    # Measurement v3 measures every compartment of every channel at extract time
-    # (MEASUREMENT.md); its values refill nuc_bgsub / nc_ratio at the measurement
-    # step, so re-reading those images here would only duplicate the work.
-    from . import measurement as mv3
-    if not mv3.is_legacy(ctx.cfg):
-        n_all = len(jobs)
-        jobs = [j for j in jobs if not (j[1] / "measurement_cells.parquet").exists()]
-        if n_all and not jobs:
-            logger.info("signaling: all %d image(s) carry the v3 measurement; their signaling "
-                        "readouts come from it (measurement step).", n_all)
-            return False
-        if len(jobs) < n_all:
-            logger.info("signaling: %d of %d image(s) lack the v3 measurement and are measured "
-                        "the v2 way.", len(jobs), n_all)
+    # No v3 shortcut here. Measurement v3 replaces the per-nucleus signaling
+    # readouts, not the colony geometry (center, radius, in_colony, r_um), which
+    # only this step computes and every later step needs.
     if not jobs:
         raise RuntimeError("colony: no image has segmentation results. Run the "
                            "segmentation first.")
@@ -207,6 +196,20 @@ def step_signaling(ctx) -> bool:
         logger.info("signaling: no signaling marker in any stain set; nothing to measure.")
         return False
     jobs = [j for j in jobs if (j[1] / colony_mod.MASKS_NAME).exists()]
+    # Measurement v3 measures every compartment of every channel at extract time
+    # (MEASUREMENT.md); its values refill nuc_bgsub / nc_ratio at the measurement
+    # step, so re-reading those images here would only duplicate the work.
+    from . import measurement as mv3
+    if not mv3.is_legacy(ctx.cfg):
+        n_all = len(jobs)
+        jobs = [j for j in jobs if not (j[1] / "measurement_cells.parquet").exists()]
+        if n_all and not jobs:
+            logger.info("signaling: all %d image(s) carry the v3 measurement; their signaling "
+                        "readouts come from it (measurement step).", n_all)
+            return False
+        if len(jobs) < n_all:
+            logger.info("signaling: %d of %d image(s) lack the v3 measurement and are measured "
+                        "the v2 way.", len(jobs), n_all)
     panels = {path: panel for _, path, _, panel in jobs}
     jobs = [j[:3] for j in jobs]
     if not jobs:

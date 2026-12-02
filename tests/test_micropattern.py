@@ -353,3 +353,27 @@ if __name__ == "__main__":
                 print(f"FAIL {name}: {exc!r}")
     print("\n" + ("all tests passed" if not failures else f"{failures} test(s) failed"))
     sys.exit(1 if failures else 0)
+
+
+def test_colony_step_runs_on_v3_extractions():
+    """Regression (2026-12-02). The colony step once carried the v3 shortcut that
+    belongs to the signaling step, so every image holding ``measurement_cells.parquet``
+    was skipped, no colony geometry was written, and assemble failed with
+    "no cells collected". Colony geometry is not part of measurement v3: only this
+    step computes the colony center and radius, ``in_colony`` and ``dist_edge_um``."""
+    import main as pipeline_main
+    import pandas as pd
+    root = Path(tempfile.mkdtemp())
+    cfg = syn.make_experiment(root, colonies_per_well=2, wells={1: {"class": "lineA", "amp": 1.0},
+                                                               2: {"class": "lineB", "amp": 0.5}},
+                              artifacts=False)
+    args = ["--config", str(cfg), "--log-level", "WARNING"]
+    assert pipeline_main.main(["manifest"] + args) == 0
+    res_dirs = [d for d in (root / "zmax").iterdir() if d.is_dir()]
+    assert res_dirs
+    for d in res_dirs:                      # stand in for a v3 extraction
+        pd.DataFrame({"label": [1]}).to_parquet(d / "measurement_cells.parquet", index=False)
+    assert pipeline_main.main(["downstream", "--steps", "colony"] + args) == 0
+    assert pipeline_main.main(["downstream"] + args) == 0
+    cells = pd.read_parquet(root / "analysis" / "cells.parquet")
+    assert len(cells) and cells["in_colony"].any() and cells["dist_edge_um"].notna().any()
