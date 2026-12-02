@@ -7,6 +7,38 @@ Each entry says when a change alters numbers in existing results.
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-02
+
+A colony-step bug fix and the flat-field fixes shared with analysis_pipeline_v2
+3.0.1. Nothing changes for a run that leaves `measurement.flatfield` at its
+default (`qc`) or sets `none`.
+
+### Fixed
+- **The colony step skipped every image that carried a v3 measurement.** The
+  shortcut that belongs to the signaling step (whose per-nucleus readouts v3
+  replaces) had been pasted into `step_colony`, so a freshly extracted v3
+  experiment got no colony geometry and `assemble` failed with "no cells
+  collected". Colony geometry is not part of measurement v3: only this step
+  computes the colony center and radius, `in_colony` and `dist_edge_um`. The
+  shortcut now sits in `step_signaling`, where it was meant to be, and
+  `tests/test_micropattern.py` covers the case. Workaround no longer needed:
+  running `--steps colony` once under `preset: legacy_v2`.
+
+### Fixed (alters numbers, only with `flatfield: apply`)
+- **The corrected values are now the ones used**, with a corrected floor
+  (`floor_ff__ch<c>`), spot detection and spot contributions on the corrected
+  image, and corrected distance profiles. The uncorrected values stay beside
+  them (`m_<comp>_unc`, `floor_unc`, `v3_unc`, `flatfield_applied`, and a
+  `flat field off, bgsub <comp>` row in each `sensitivity_<marker>.csv`).
+  Spatial readouts are the reason this matters here: on stitched 2 x 2 colonies
+  the seam sits at the colony center, so an uncorrected image invents a rim.
+  The flat-field QC grid is still estimated on the uncorrected image, and the
+  rule that the map must never come from colony pixels is unchanged.
+- **`flatfield_map` and `background.dark_frame` resolve against the config's
+  folder** instead of the process's working directory; a map that cannot be
+  found warns instead of silently measuring uncorrected values as corrected.
+- Re-measuring is scoped to plates that use `apply`.
+
 ## [2.0.0] - 2026-11-30
 
 **Major release: how each marker's number is defined has changed.** Results of
