@@ -132,7 +132,7 @@ estimator actually used is written per image × channel (offset) and per plane
 **Floor per nucleus.** The floor can differ between planes, and a nucleus spans
 several. `measurement_cells.parquet` therefore carries `floor__ch<c>`, the
 per-plane floor averaged over the nucleus's own voxels. A background-subtracted
-value is `<comp>__ch<c>__mean − floor__ch<c>`. Worked example: a nucleus in planes
+value is `<comp>__ch<c>__mean − floor__ch<c>` (with a flat field applied, `<comp>__ch<c>__mean_ff − floor_ff__ch<c>`; Section 5.4). Worked example: a nucleus in planes
 6–13 of a stack whose floor rises 100, 105, 110 … by 5 per plane has
 `floor = 100 + 5 × 9.5 = 147.5`; a core mean of 1,147.5 is 1,000 above it
 (this is a test case in `tests/test_measurement.py`).
@@ -352,6 +352,52 @@ predicted added spread, and applies nothing. `apply` corrects before measurement
 $I \leftarrow o + (I - o)/F$; the audit *recommends* it, but never switches it
 on by itself, when a position-dependent readout is configured or (ii) or (iii)
 fails. `none` skips it. A path uses a supplied map.
+
+**What `apply` corrects, and what it leaves alone (3.0.1 / 2.0.1).** The offset
+$o$ is a property of the camera, not of the illumination, so it is held fixed and
+only the part above it is divided by $F$. Four things follow from the correction
+and all four now happen together, because a half-corrected image is worse than an
+uncorrected one:
+
+1. **Compartment means.** Written as `<comp>__ch<c>__mean_ff` beside the
+   uncorrected `<comp>__ch<c>__mean`.
+2. **The floor.** The optical and tissue haze $h$ is shaped by the illumination
+   exactly as the signal is, so the floor is estimated a second time on the
+   corrected image and written as `floor_ff__ch<c>`. Subtracting an uncorrected
+   floor from a corrected mean leaves a position-dependent residue of order
+   $h\,(1/F - 1)$, which is a few percent of the floor at the corners.
+3. **Spot candidates.** The spot score is a local contrast in units of the
+   channel's noise, so on an uncorrected image a dim corner yields fewer spots
+   than an equally spotty center. Counting puncta on the uncorrected image
+   manufactures a radial gradient in spot density. With `apply`, spots are
+   detected and their contributions measured on the corrected image.
+4. **Distance profiles.** These are position-dependent by construction and use
+   the corrected image. The flat-field QC grid never does: it exists to estimate
+   the illumination, which a correction would erase.
+
+**What downstream reads.** The audit takes the corrected pair (corrected mean
+minus corrected floor) as the primary value of every marker, and keeps the
+uncorrected pair beside it: `m_<comp>_unc` and `floor_unc` in
+`intensities.parquet`, the primary value recomputed without the correction as
+`v3_unc`, a `flatfield_applied` flag per cell and per field, and one extra row,
+`flat field off, bgsub <comp>`, in `sensitivity_<marker>.csv`. That row is the
+"uncorrected alongside" half of the decision below: it shows what the gate, the
+positive fraction and the contrast would have been without the correction, so a
+reader can see how much of a headline the flat field is carrying. `v3_unc` is a
+diagnostic column: it can never be selected as a `space`, so a correction can
+never be switched off silently.
+
+Nothing changes for `qc` or `none`: the hash that decides whether an image needs
+re-measuring carries the flat-field revision only when the mode is `apply`, so
+plates that do not correct are never re-measured by this change.
+
+**Relative paths.** `flatfield_map` and `background.dark_frame` are resolved
+against the folder the config was loaded from, like every other path in the
+config. Before 3.0.1 they were resolved against the working directory of the
+process, which on a cluster is wherever the job started, so a relative path
+silently found nothing and the run continued uncorrected. A map that cannot be
+found is now a warning in `measurement.json` and in the log, and the image is
+measured without a correction rather than pretending to be corrected.
 
 ## 6. Stain classes and readouts
 
@@ -622,7 +668,7 @@ and for gates, as they already did for gates in v2.
 
 | File | Content |
 |:--|:--|
-| `measurement_cells.parquet` | one row per nucleus: geometry, then `<comp>__n`, `<comp>__ch<c>__mean`, `<comp>__ch<c>__nsat`, `<comp>__ch<c>__mean_ff` (flat field applied only), `whole__ch<c>__median`, `floor__ch<c>` |
+| `measurement_cells.parquet` | one row per nucleus: geometry, then `<comp>__n`, `<comp>__ch<c>__mean`, `<comp>__ch<c>__nsat`, `<comp>__ch<c>__mean_ff` and `floor_ff__ch<c>` (flat field applied only), `whole__ch<c>__median`, `floor__ch<c>` |
 | `measurement_spots.parquet` | spot candidates: channel, id, peak position, voxels, peak score, peak value, owning nucleus |
 | `measurement_spot_contrib.parquet` | voxels and intensity sum of each spot inside each (compartment, nucleus) |
 | `measurement.json` | settings and hash, projection, pixel sizes, slab, empty planes, regime, offset and per-plane floor per channel with estimator, body-mask thresholds, spot statistics, debris, capabilities, warnings |
@@ -636,7 +682,7 @@ concatenation.
 | File | Content |
 |:--|:--|
 | `cells.parquet` (added columns) | geometry (`n_planes`, `volume_um3`, `diameter_um`, `stacked_fraction`, `height_um`, `nn_distance_um`, `n_neighbors_15um`, `touches_border`), field `regime` and `free_fraction`, voxel counts `n_<comp>`, nuclear stain `dapi_m_<comp>` and `dapi_floor` |
-| `intensities.parquet` (added columns) | `floor`, `m_<comp>` (raw compartment means), marker-specific counts, `sat_nuc`, `sat_ring`, `body_channel`; after the audit `bgsub`, `above_neg`, `dapi_field`, `dapi_cell`, `nc`, `v3`, `t_floor`, `spots_per_cell`, `content`, `v3_compartment` |
+| `intensities.parquet` (added columns) | `floor`, `m_<comp>` (raw compartment means), marker-specific counts, `sat_nuc`, `sat_ring`, `body_channel`; with a flat field applied also `m_<comp>_unc`, `floor_unc` and `flatfield_applied`; after the audit `bgsub`, `above_neg`, `dapi_field`, `dapi_cell`, `nc`, `v3`, `v3_unc` (flat field applied only), `t_floor`, `spots_per_cell`, `content`, `v3_compartment` |
 | `measurement_fields.parquet` | one row per field × channel: offset and floor with their estimators, regime, N_z, capabilities, spot statistics, tissue voxels, debris, ridge fraction, distance profile |
 | `measurement_spots.parquet`, `measurement_spot_contrib.parquet` | every spot candidate of the plate, keyed to `cell_uid` |
 | `measurement_decisions.json`, `measurement_resolved.json` | Section 10; what `Data.space_for` reads |

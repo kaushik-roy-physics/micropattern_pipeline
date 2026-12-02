@@ -87,6 +87,10 @@ FIELD_COLUMNS = ("regime", "free_fraction")
 BGSUB, ABOVE_NEG, DAPI_FIELD, DAPI_CELL, NC = "bgsub", "above_neg", "dapi_field", "dapi_cell", "nc"
 V3 = "v3"
 V3_SPACES = (BGSUB, ABOVE_NEG, DAPI_FIELD, DAPI_CELL, NC, V3)
+# The same primary value without the flat-field correction, written only for
+# images that were corrected: "corrected is the headline, uncorrected alongside"
+# (MEASUREMENT.md Section 5.4). NaN everywhere else.
+V3_UNC = "v3_unc"
 SPACE_TEXT = {
     BGSUB: "{comp} mean − background (o + h)",
     ABOVE_NEG: "{comp} mean − background − negative-control floor t",
@@ -221,13 +225,38 @@ class Collector:
                 out[found] = tab[col].to_numpy(dtype)[pos[found]]
             return out
 
+        # Flat field: when the extract step corrected this image, the corrected
+        # mean is the primary value and the uncorrected one is kept beside it
+        # (suffix _unc), per the decision in MEASUREMENT.md Section 5.4. Images
+        # measured before 3.0.1 carry corrected means but no corrected floor;
+        # their uncorrected floor is used, which is right to within the map's
+        # mean (1 by construction).
+        ffmeta = meta.get("flatfield") or {}
+        ff_on = bool(ffmeta.get("applied")) and f"whole__ch{dapi_index}__mean_ff" in tab.columns
+        ff_channels = {int(c) for c in (ffmeta.get("channels") or [])}
+
+        def mean_of(comp_ch: str, ch: int):
+            """(primary, uncorrected) mean for ``<comp>__ch<c>``."""
+            raw = take(f"{comp_ch}__mean")
+            if not (ff_on and ch in ff_channels) or f"{comp_ch}__mean_ff" not in tab.columns:
+                return raw, None
+            return take(f"{comp_ch}__mean_ff"), raw
+
+        def floor_of(ch: int):
+            raw = take(f"floor__ch{ch}")
+            if not (ff_on and ch in ff_channels):
+                return raw, None
+            if f"floor_ff__ch{ch}" in tab.columns:
+                return take(f"floor_ff__ch{ch}"), raw
+            return raw, raw
+
         cell_cols = {g: take(g) for g in GEOMETRY}
         cell_cols["touches_border"] = np.nan_to_num(cell_cols["touches_border"]).astype(bool)
         for comp in CELL_COMPS:
             cell_cols[f"n_{comp}"] = take(f"{comp}__n")
-        cell_cols["dapi_floor"] = take(f"floor__ch{dapi_index}")
+        cell_cols["dapi_floor"] = floor_of(dapi_index)[0]
         for comp in NUCLEAR_COMPS:
-            cell_cols[f"dapi_m_{comp}"] = take(f"{comp}__ch{dapi_index}__mean")
+            cell_cols[f"dapi_m_{comp}"] = mean_of(f"{comp}__ch{dapi_index}", dapi_index)[0]
         cell_cols["regime"] = np.full(n, meta.get("regime", ""), object)
         cell_cols["free_fraction"] = np.full(n, float(meta.get("free_fraction", np.nan)), np.float32)
 
@@ -236,15 +265,24 @@ class Collector:
         for ch in ch2marker:
             if f"whole__ch{ch}__mean" not in tab.columns:
                 continue
-            cols = {"floor": take(f"floor__ch{ch}")}
-            for comp in CELL_COMPS:
-                cols[f"m_{comp}"] = take(f"{comp}__ch{ch}__mean")
+            fl, fl_unc = floor_of(int(ch))
+            cols = {"floor": fl}
+            if fl_unc is not None:
+                cols["floor_unc"] = fl_unc
+            cols["flatfield_applied"] = np.full(n, bool(ff_on and int(ch) in ff_channels))
             b = body_ch if body_ch is not None else ch
+            for comp, src in ([(c_, f"{c_}__ch{ch}") for c_ in CELL_COMPS] +
+                              [("ringbody", f"ringbody{b}__ch{ch}"),
+                               ("territorybody", f"territorybody{b}__ch{ch}"),
+                               ("ringjunc", f"ringjunc{ch}__ch{ch}"),
+                               ("ringcyto", f"ringcyto{ch}__ch{ch}")]):
+                m, m_unc = mean_of(src, int(ch))
+                cols[f"m_{comp}"] = m
+                if m_unc is not None:
+                    cols[f"m_{comp}_unc"] = m_unc
+                if comp not in CELL_COMPS:
+                    cols[f"n_{comp}"] = take(f"{src.rsplit('__ch', 1)[0]}__n")
             cols["body_channel"] = np.full(n, b, np.float32)
-            for comp, src in (("ringbody", f"ringbody{b}"), ("territorybody", f"territorybody{b}"),
-                              ("ringjunc", f"ringjunc{ch}"), ("ringcyto", f"ringcyto{ch}")):
-                cols[f"m_{comp}"] = take(f"{src}__ch{ch}__mean")
-                cols[f"n_{comp}"] = take(f"{src}__n")
             with np.errstate(invalid="ignore", divide="ignore"):
                 cols["sat_nuc"] = take(f"whole__ch{ch}__nsat") / take("whole__n")
                 cols["sat_ring"] = take(f"ring__ch{ch}__nsat") / take("ring__n")
@@ -270,6 +308,7 @@ class Collector:
                 "n_nuclei": meta.get("n_nuclei"),
                 "n_z": meta.get("n_z_median_planes_per_nucleus"),
                 "z_step_um": meta.get("z_step_um"), "pixel_size_um": meta.get("pixel_size_um"),
+                "flatfield_applied": bool(ff_on and ch in ff_channels),
                 "corezt_on": bool((caps.get("corezt") or {}).get("on")),
                 "cap_on": bool((caps.get("cap") or {}).get("on")),
                 "offset": (b.get("offset") or {}).get("value"),
@@ -1067,8 +1106,8 @@ class Audit:
         cells = data.cells
         seg = cells["seg_mode"].astype(str).to_numpy() if "seg_mode" in cells else np.full(len(cells), "?")
         new = {c: np.full(len(intens), np.nan, np.float32) for c in
-               (BGSUB, ABOVE_NEG, DAPI_FIELD, DAPI_CELL, NC, V3, "t_floor", "spots_per_cell",
-                "content")}
+               (BGSUB, ABOVE_NEG, DAPI_FIELD, DAPI_CELL, NC, V3, V3_UNC, "t_floor",
+                "spots_per_cell", "content")}
         comp_col = np.full(len(intens), "", object)
         resolved: dict[str, dict] = {}
         sens_rows, cross_rows, t_rows, cov_rows, edge_rows = [], [], [], [], []
@@ -1140,10 +1179,21 @@ class Audit:
                     else block[f"m_{comp}"].to_numpy(float))
             floor = block["floor"].to_numpy(float)
             value = mean - floor
+            # The same value with the flat-field correction switched off, when the
+            # image was corrected. Spots are never removed from it: the spot sums
+            # were measured on the corrected image, so subtracting them from an
+            # uncorrected mean would mix the two scales.
+            value_unc = None
+            if f"m_{comp}_unc" in block and block[f"m_{comp}_unc"].notna().any():
+                fl_u = (block["floor_unc"].to_numpy(float) if "floor_unc" in block else floor)
+                value_unc = block[f"m_{comp}_unc"].to_numpy(float) - fl_u
             # debris: field × marker dropped when debris covers too much tissue
             drop_f = self.debris_fields(marker, uid)
             if drop_f:
-                value[np.isin(self.cell_col("field_id", uid), list(drop_f))] = np.nan
+                drop = np.isin(self.cell_col("field_id", uid), list(drop_f))
+                value[drop] = np.nan
+                if value_unc is not None:
+                    value_unc[drop] = np.nan
             # truncated nuclei and nuclei clipped at the detector ceiling (Section 5.1)
             excl = np.zeros(len(block), bool)
             if self.s.get("exclude_border", True) and "touches_border" in self.data.cells:
@@ -1153,6 +1203,8 @@ class Audit:
             if satcol in block:
                 excl |= block[satcol].to_numpy(float) > float(self.s["saturation_max_fraction"])
             value[excl] = np.nan
+            if value_unc is not None:
+                value_unc[excl] = np.nan
             # near-blank field x marker: flagged, never dropped (a true negative looks the same)
             fmed = pd.Series(block["m_whole"].to_numpy(float) - floor).groupby(
                 self.cell_col("field_id", uid)).median()
@@ -1210,6 +1262,8 @@ class Audit:
             if chosen is None:
                 chosen = value
             new[V3][idx] = chosen
+            if value_unc is not None:
+                new[V3_UNC][idx] = value_unc
             fids = np.unique(self.cell_col("field_id", uid))
             edges = self.ring_edges(marker, fids)
             if edges:
@@ -1312,6 +1366,9 @@ class Audit:
             if col in block and block[col].notna().mean() > 0.5:
                 alts[f"bgsub {c}"] = block[col].to_numpy(float) - floor
         alts[f"bgsub {comp} (primary compartment)"] = value
+        if f"m_{comp}_unc" in block and block[f"m_{comp}_unc"].notna().any():
+            fl_u = block["floor_unc"].to_numpy(float) if "floor_unc" in block else floor
+            alts[f"flat field off, bgsub {comp}"] = block[f"m_{comp}_unc"].to_numpy(float) - fl_u
         if np.isfinite(t).any():
             alts[f"above_neg {comp}"] = value - t
         if dr:

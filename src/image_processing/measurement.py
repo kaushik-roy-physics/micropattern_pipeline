@@ -13,6 +13,10 @@ v2.0.1 / v1.0.1. Its own outputs, next to the masks:
     ``<comp>__ch<c>__nsat`` (voxels at the detector ceiling), ``__mean_ff``
     (flat-field corrected, only with ``flatfield: apply``), ``whole__ch<c>__median``,
     and ``floor__ch<c>`` (the floor o + h averaged over the nucleus's planes).
+    With ``flatfield: apply`` the floor of the corrected image is written too
+    (``floor_ff__ch<c>``), so a corrected mean is background-subtracted with a
+    corrected floor; the downstream audit then reads the corrected pair as the
+    primary value and keeps the uncorrected pair beside it (Section 5.4).
 ``measurement_spots.parquet`` / ``measurement_spot_contrib.parquet``
     Spot candidates per channel and their voxel count and sum inside every
     (compartment, nucleus), so spot-free values can be computed for any threshold.
@@ -59,7 +63,11 @@ CONTRIB_NAME = "measurement_spot_contrib.parquet"
 META_NAME = "measurement.json"
 FFQC_NAME = "measurement_ffqc.npz"
 SCHEMA_VERSION = 2
-FFQC_GRID = 32                     # blocks per side of the flat-field QC grid
+# Bumped when `flatfield: apply` changes what it writes, so that only plates
+# that actually apply a correction are re-measured (3.0.1: corrected floor,
+# corrected spot detection; the corrected values are read downstream).
+FLATFIELD_REVISION = 2
+FFQC_GRID = 32                   # blocks per side of the flat-field QC grid
 PROFILE_IN_PX, PROFILE_OUT_PX = 8, 16
 
 DEFAULTS: dict = {
@@ -111,9 +119,26 @@ def settings(cfg: dict) -> dict:
 
 
 def settings_hash(s: dict, channels: list[int], mode: str) -> str:
-    blob = json.dumps({"s": s, "ch": channels, "mode": mode, "v": SCHEMA_VERSION},
-                      sort_keys=True, default=str)
-    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+    blob: dict = {"s": s, "ch": channels, "mode": mode, "v": SCHEMA_VERSION}
+    if str(s.get("flatfield", "qc")).lower() == "apply":
+        blob["ff"] = FLATFIELD_REVISION
+    return hashlib.sha256(json.dumps(blob, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def resolve_path(path, cfg: dict):
+    """A config path, resolved against the folder the config came from.
+
+    ``load_config`` stamps that folder on the config as ``_root``. Without this,
+    a relative ``flatfield_map`` or ``dark_frame`` was looked up in the process's
+    working directory, which is wherever the job happened to start.
+    """
+    if not path:
+        return None
+    p = Path(str(path)).expanduser()
+    if p.is_absolute():
+        return p
+    root = (cfg or {}).get("_root")
+    return (Path(root) / p) if root else p
 
 
 def is_current(out_dir: Path, h: str) -> bool:
@@ -242,39 +267,51 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
                                            b["regime_confluent_max"])
     free = bg.cell_free_mask(dist, b["free_distance_um"],
                              int(round(b["min_free_region_um2"] / (px * px))))
-    dark = bg.dark_frame_offsets(b.get("dark_frame"), int(meta.get("n_channels") or max(channels) + 1))
-    bginfo, floor_z = {}, {}
-    for c in channels:
-        if projection == "slab_mean":
-            stack = extra["stacks"][c]
-            off = bg.estimate_offset(stack, extra["stack_empty"], regime, dark and dark.get(c))
-            fl = bg.estimate_floor(vols[c], free, np.array([], int), off["value"], regime,
-                                   int(b["min_free_px"]))
-            if fl["estimator"][0] == "offset" and len(extra["stack_empty"]) >= 2:
-                # offset + haze of the empty planes; the mean projection keeps it additive
-                e = stack[extra["stack_empty"]]
-                fl = {"value": [float(np.median(e))], "spread": [bg.robust_sd(e[:, ::4, ::4])],
-                      "estimator": ["empty_planes"], "n_px": [int(e.size)]}
-        else:
-            off = bg.estimate_offset(vols[c], empty, regime, dark and dark.get(c))
-            fl = bg.estimate_floor(vols[c], free, empty, off["value"], regime, int(b["min_free_px"]))
-        bginfo[c] = {"offset": off, "floor": fl}
-        floor_z[c] = np.asarray(fl["value"], np.float64)
+    dark = bg.dark_frame_offsets(resolve_path(b.get("dark_frame"), cfg),
+                                 int(meta.get("n_channels") or max(channels) + 1))
 
-    # ---- flat field -----------------------------------------------------
+    # ---- flat field ------------------------------------------------------
+    # Loaded before the backgrounds, because a corrected image needs a floor
+    # measured on the corrected image: the floor is an optical and tissue haze
+    # that the illumination shapes just as it shapes the signal (Section 5.4).
     ff_mode = str(s.get("flatfield", "qc")).lower()
-    ff = None
+    ff = ff_path = None
     if ff_mode == "apply":
-        ff = _load_flatfield(s.get("flatfield_map"), int(meta.get("n_channels") or max(channels) + 1),
+        ff_path = resolve_path(s.get("flatfield_map"), cfg)
+        if ff_path and not Path(ff_path).exists():
+            warnings.append(f"flatfield: map not found at {ff_path}; no correction made")
+            ff_path = None
+        ff = _load_flatfield(ff_path, int(meta.get("n_channels") or max(channels) + 1),
                              labels.shape[1:])
         if ff is None:
-            warnings.append("flatfield: apply but no flatfield_map; no correction made")
-    alt = {}
-    if ff:
-        for c in channels:
-            if c in ff:
-                o = bginfo[c]["offset"]["value"]
-                alt[c] = (o + (vols[c] - o) / ff[c][None]).astype(np.float32)
+            warnings.append("flatfield: apply but no usable flatfield_map; no correction made")
+
+    bginfo, floor_z, alt = {}, {}, {}
+    for c in channels:
+        def floor_of(vol, _c=c):
+            if projection == "slab_mean":
+                fl_ = bg.estimate_floor(vol, free, np.array([], int), off["value"], regime,
+                                        int(b["min_free_px"]))
+                if fl_["estimator"][0] == "offset" and len(extra["stack_empty"]) >= 2:
+                    # offset + haze of the empty planes; the mean projection keeps it additive
+                    e = extra["stacks"][_c][extra["stack_empty"]]
+                    fl_ = {"value": [float(np.median(e))], "spread": [bg.robust_sd(e[:, ::4, ::4])],
+                           "estimator": ["empty_planes"], "n_px": [int(e.size)]}
+                return fl_
+            return bg.estimate_floor(vol, free, empty, off["value"], regime, int(b["min_free_px"]))
+
+        if projection == "slab_mean":
+            off = bg.estimate_offset(extra["stacks"][c], extra["stack_empty"], regime,
+                                     dark and dark.get(c))
+        else:
+            off = bg.estimate_offset(vols[c], empty, regime, dark and dark.get(c))
+        fl = floor_of(vols[c])
+        bginfo[c] = {"offset": off, "floor": fl}
+        floor_z[c] = np.asarray(fl["value"], np.float64)
+        if ff and c in ff:
+            o = off["value"]
+            alt[c] = (o + (vols[c] - o) / ff[c][None]).astype(np.float32)
+            bginfo[c]["floor_ff"] = floor_of(alt[c])
 
     # ---- spot candidates (marker channels) ------------------------------
     a = s["artifacts"]
@@ -289,8 +326,13 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
         tissue &= inslab[:, None, None]
     spot_rows, debris_rows, spot_maps, spot_qc = [], [], {}, {}
     for c in markers:
-        score, q = sp.tophat_score(vols[c], tissue, cp.um_to_px(a["spot_radius_um"], px))
-        spots, debris, smap = sp.detect(vols[c], score, float(a["spot_k_min"]), max_vox, owner)
+        # Detected on the corrected image when one exists: the score is a local
+        # contrast in units of the channel's noise, so uncorrected images find
+        # fewer spots where the illumination is dim and manufacture a radial
+        # gradient in spot density (MEASUREMENT.md Section 5.4).
+        img = alt.get(c, vols[c])
+        score, q = sp.tophat_score(img, tissue, cp.um_to_px(a["spot_radius_um"], px))
+        spots, debris, smap = sp.detect(img, score, float(a["spot_k_min"]), max_vox, owner)
         del score
         spot_maps[c] = smap
         spot_qc[c] = {**q, "n_spots": len(spots), "n_debris": len(debris),
@@ -327,8 +369,9 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
             if "mean_alt" in st:
                 cols[f"{name}__ch{c}__mean_ff"] = st["mean_alt"]
             if c in spot_maps:
-                contrib_rows.extend({"channel": c, **r}
-                                    for r in sp.contributions(spot_maps[c], vols[c], comp, name))
+                contrib_rows.extend(
+                    {"channel": c, **r}
+                    for r in sp.contributions(spot_maps[c], alt.get(c, vols[c]), comp, name))
 
     comps_done: list[str] = []
     emit("whole", labels); comps_done.append("whole")
@@ -388,13 +431,21 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
     sel = lab_flat > 0
     nvox = np.bincount(lab_flat[sel], minlength=n_max + 1).astype(np.float64)
     for c in channels:
-        fz = floor_z[c] if floor_z[c].size == nz else np.full(nz, floor_z[c][0])
-        w = fz[zi.ravel()[sel]]
-        sums = np.bincount(lab_flat[sel], weights=w, minlength=n_max + 1)
-        cols[f"floor__ch{c}"] = np.where(nvox > 0, sums / np.maximum(nvox, 1), np.nan)
+        for col, src in (("floor", bginfo[c]["floor"]), ("floor_ff", bginfo[c].get("floor_ff"))):
+            if src is None:
+                continue
+            v = np.asarray(src["value"], np.float64)
+            fz = v if v.size == nz else np.full(nz, v[0])
+            w = fz[zi.ravel()[sel]]
+            sums = np.bincount(lab_flat[sel], weights=w, minlength=n_max + 1)
+            cols[f"{col}__ch{c}"] = np.where(nvox > 0, sums / np.maximum(nvox, 1), np.nan)
 
     # ---- field-level diagnostics: distance profiles and flat-field grid --
-    profiles = _distance_profiles(labels, vols, channels, slab, terr)
+    # Profiles are a position-dependent readout (ring edges, radial patterns), so
+    # they use the corrected image when there is one. The flat-field QC grid never
+    # does: it exists to estimate the illumination, which a correction would erase.
+    profiles = _distance_profiles(labels, {c: alt.get(c, v) for c, v in vols.items()},
+                                  channels, slab, terr)
     _write_ffqc(out_dir / FFQC_NAME, vols, channels, slab, free, bginfo)
 
     # ---- geometry table -------------------------------------------------
@@ -430,7 +481,10 @@ def measure(out_dir: Path, cfg: dict, mode: str, saturation_value: float | None 
         "body_masks": {str(c): v for c, v in body_info.items()},
         "spots": {str(c): v for c, v in spot_qc.items()},
         "debris": debris_rows,
-        "flatfield": {"mode": ff_mode, "map": s.get("flatfield_map"), "applied": bool(alt)},
+        "flatfield": {"mode": ff_mode, "map": s.get("flatfield_map"),
+                      "map_resolved": str(ff_path) if ff_path else None,
+                      "applied": bool(alt), "channels": sorted(int(c) for c in alt),
+                      "revision": FLATFIELD_REVISION if alt else None},
         "junctions": {str(c): v for c, v in junction_info.items()},
         "profiles": profiles,
         "saturation_value": ceiling,

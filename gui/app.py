@@ -1597,8 +1597,14 @@ def page_analysis() -> None:
                    "offset and per-plane floor recorded together with the estimator used. "
                    "Nothing here decides how a marker is read: that is the downstream "
                    "audit's job. Changing a value re-measures on the next run without "
-                   "re-extracting. Definitions and the reasons behind each default: "
-                   "docs/MEASUREMENT.md.")
+                   "re-extracting. flatfield: apply corrects the compartment means, the "
+                   "floor, the spot scores and the distance profiles together, and the "
+                   "audit then reads the corrected values and keeps the uncorrected ones "
+                   "beside them (m_<comp>_unc, v3_unc, and a 'flat field off' row in each "
+                   "sensitivity table); flatfield_map and dark_frame may be relative to "
+                   "the config's folder. On micropatterns the map must never come from "
+                   "colony pixels: use a dye slide, a scope map or the cell-free surface. "
+                   "Definitions and the reasons behind each default: docs/MEASUREMENT.md.")
         auto_section(cfg, S + ("measurement",), essentials)
         st.markdown("**measurement audit** (v3, downstream: how each marker is read)")
         st.caption("The measurement step reads the per-image measurements and decides, for "

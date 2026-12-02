@@ -78,7 +78,12 @@ defaults:
   measurement:
     enabled: true                # false → legacy extraction only
     projection: auto             # 2-D runs on z-stacks: auto = mean over the tissue slab (linear: backgrounds subtract exactly) | mip
-    flatfield: qc                # qc = estimated and reported downstream, never applied | apply = correct with flatfield_map (uncorrected values kept) | none
+    # apply corrects the compartment means, the floor, the spot scores and the distance profiles together, and the
+    # audit then reads the corrected values; the uncorrected ones stay beside them (m_<comp>_unc, v3_unc, and one
+    # "flat field off" row per sensitivity table). Spatial readouts (radial profiles, stitched tiles) need it; the
+    # map must never be estimated from colony pixels. See docs/MEASUREMENT.md Section 5.4.
+    flatfield: qc                # qc = estimated and reported downstream, never applied | apply = correct with flatfield_map | none
+    # A relative path is resolved against this config's folder.
     flatfield_map: null          # scope-level illumination map (.npz with ch<c> arrays, or a (C, Y, X) .tif); needed for apply
     compartments:
       core_erosions_um: [0.65, 1.3, 2.0]  # in-plane erosions of the nucleus; the audit picks the depth where the value plateaus
@@ -91,6 +96,7 @@ defaults:
     body_k: 3.0                  # a voxel is cell body when its smoothed value clears the free level + k robust SD
     junction_channels: []        # membranous channels (N-CAD, b-catenin) split into ringjunc / ringcyto by a ridge filter, e.g. [2]
     background:
+      # A relative path is resolved against this config's folder.
       dark_frame: null           # optional dark image (shutter closed, same exposure); preferred camera-offset estimate when given
       free_distance_um: 15.0     # cell-free pixels lie farther than this from every nucleus
       min_free_px: 2000          # fewer cell-free pixels in a plane → next floor estimator (empty planes, then offset)

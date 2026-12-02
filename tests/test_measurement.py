@@ -294,3 +294,81 @@ def test_junction_split(tmp_path):
     cells = pd.read_parquet(tmp_path / "f" / ms.CELLS_NAME)
     junc, cyto = cells["ringjunc1__ch1__mean"].iloc[0], cells["ringcyto1__ch1__mean"].iloc[0]
     assert junc > cyto + 1000
+
+
+# ---------------------------------------------------------------------------
+# Flat field (MEASUREMENT.md Section 5.4)
+# ---------------------------------------------------------------------------
+
+def _vignette(shape_yx, depth=0.35):
+    """Smooth illumination map, 1 at the center and 1 − depth at the corners,
+    normalized to mean 1 (the form _load_flatfield expects)."""
+    yy, xx = np.indices(shape_yx)
+    cy, cx = (shape_yx[0] - 1) / 2, (shape_yx[1] - 1) / 2
+    r2 = ((yy - cy) / cy) ** 2 + ((xx - cx) / cx) ** 2
+    f = 1.0 - depth * r2 / 2.0
+    return f / f.mean()
+
+
+def test_flatfield_apply_recovers_the_even_field(tmp_path):
+    """An image dimmed by a known illumination map, corrected with that map,
+    must give back the values of the even field: the corrected compartment means
+    and the corrected floor, which is what downstream subtracts."""
+    lab, chans, haze = _sparse_field(np.random.default_rng(0))
+    f = _vignette(lab.shape[1:])
+    offset = 100.0
+    dim = [offset + (c - offset) * f[None] for c in chans]
+    _write(tmp_path / "f", lab, dim, zstack=True)
+    maps = tmp_path / "maps"
+    maps.mkdir()
+    np.savez(maps / "ff.npz", **{f"ch{c}": f for c in range(3)})
+    cfg = {**CFG, "_root": str(tmp_path),                      # relative to the config folder
+           "measurement": {**CFG["measurement"], "flatfield": "apply",
+                           "flatfield_map": "maps/ff.npz"}}
+    assert ms.measure(tmp_path / "f", cfg, "3d", saturation_value=65535)
+    info = json.loads((tmp_path / "f" / ms.META_NAME).read_text())
+    cells = pd.read_parquet(tmp_path / "f" / ms.CELLS_NAME)
+    assert info["flatfield"]["applied"] is True
+    assert info["flatfield"]["map_resolved"] == str(maps / "ff.npz")
+    assert info["flatfield"]["channels"] == [0, 1, 2]
+    # the corrected value is the even field's; the uncorrected one is biased by F
+    unc = cells["core1.3__ch1__mean"].to_numpy()
+    cor = cells["core1.3__ch1__mean_ff"].to_numpy()
+    truth = 1147.5
+    assert np.allclose(cor, truth, rtol=0.01)
+    assert np.abs(unc - truth).mean() > 5 * np.abs(cor - truth).mean()
+    assert np.allclose(cells["floor_ff__ch1"], 147.5, rtol=0.05)
+    assert (cells["floor_ff__ch1"] - cells["floor__ch1"]).abs().max() < 20
+
+
+def test_flatfield_map_missing_is_a_warning_not_a_crash(tmp_path):
+    lab, chans, _ = _sparse_field(np.random.default_rng(0))
+    _write(tmp_path / "f", lab, chans, zstack=True)
+    cfg = {**CFG, "_root": str(tmp_path),
+           "measurement": {**CFG["measurement"], "flatfield": "apply",
+                           "flatfield_map": "maps/absent.npz"}}
+    assert ms.measure(tmp_path / "f", cfg, "3d", saturation_value=65535)
+    info = json.loads((tmp_path / "f" / ms.META_NAME).read_text())
+    assert info["flatfield"]["applied"] is False
+    assert any("not found" in w for w in info["warnings"])
+    cells = pd.read_parquet(tmp_path / "f" / ms.CELLS_NAME)
+    assert "core1.3__ch1__mean_ff" not in cells.columns
+
+
+def test_flatfield_changes_the_hash_only_when_applied(tmp_path):
+    base = {**CFG["measurement"]}
+    h_qc = ms.settings_hash(ms.settings({"measurement": base}), [0, 1], "3d")
+    h_none = ms.settings_hash(ms.settings({"measurement": {**base, "flatfield": "none"}}),
+                              [0, 1], "3d")
+    h_apply = ms.settings_hash(ms.settings({"measurement": {**base, "flatfield": "apply"}}),
+                               [0, 1], "3d")
+    assert h_qc != h_apply and h_none != h_apply
+    # the revision rides along only for apply, so qc plates are never re-measured
+    saved = ms.FLATFIELD_REVISION
+    try:
+        ms.FLATFIELD_REVISION = saved + 1
+        assert ms.settings_hash(ms.settings({"measurement": base}), [0, 1], "3d") == h_qc
+        assert ms.settings_hash(ms.settings({"measurement": {**base, "flatfield": "apply"}}),
+                                [0, 1], "3d") != h_apply
+    finally:
+        ms.FLATFIELD_REVISION = saved
